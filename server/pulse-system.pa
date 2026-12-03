@@ -1,0 +1,12 @@
+#!/usr/bin/pulseaudio -nF
+# System-mode PulseAudio used only for Bluetooth call audio (HFP via oFono).
+
+load-module module-native-protocol-unix auth-anonymous=1 socket=/run/pulse/native
+load-module module-null-sink sink_name=idle
+set-default-sink idle
+
+# HFP in the hands-free (car kit) role is handled by oFono.
+load-module module-bluetooth-policy auto_switch=0
+load-module module-bluetooth-discover headset=ofono
+
+load-module module-always-sink

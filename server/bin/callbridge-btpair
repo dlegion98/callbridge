@@ -1,0 +1,8 @@
+#!/bin/sh
+# Opens a Bluetooth pairing window so the iPhone can pair with "CallBridge".
+SECS="${1:-180}"
+mkdir -p /run/callbridge
+echo $(( $(date +%s) + SECS )) > /run/callbridge/pair-until
+echo "Pairing window open for ${SECS}s."
+echo "On the iPhone: Settings > Bluetooth > tap 'CallBridge' > Pair."
+echo "When iOS asks, allow 'Sync Contacts' and 'Show Notifications' (optional)."
