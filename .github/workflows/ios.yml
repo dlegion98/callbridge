@@ -1,0 +1,61 @@
+name: iPhone app (Tandem)
+
+# Builds Tandem without signing it for a team; SideStore signs it on the iPhone with your Apple ID.
+# Pushes to main publish Tandem.ipa and a SideStore source to the "tandem-ios" release.
+on:
+  push:
+    branches: [main]
+    paths: ["ios/**", ".github/workflows/ios.yml", ".github/scripts/sidestore_source.py"]
+  pull_request:
+    paths: ["ios/**", ".github/workflows/ios.yml", ".github/scripts/sidestore_source.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    env:
+      VERSION: 0.1.${{ github.run_number }}
+      BUILD: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        run: brew install xcodegen && cd ios && xcodegen
+
+      - name: Build
+        run: |
+          cd ios
+          xcodebuild -project Tandem.xcodeproj -scheme Tandem -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build -quiet \
+            CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" build
+
+      - name: Package for SideStore
+        run: |
+          APP=ios/build/Build/Products/Release-iphoneos/Tandem.app
+          # Ad-hoc sign with the entitlements so SideStore knows the app needs HealthKit.
+          codesign -f -s - --entitlements ios/Tandem/Tandem.entitlements "$APP"
+          mkdir Payload && cp -R "$APP" Payload/ && zip -qry Tandem.ipa Payload
+          python3 .github/scripts/sidestore_source.py Tandem.ipa "$VERSION" "$BUILD"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tandem-ipa
+          path: Tandem.ipa
+
+      - name: Publish to the tandem-ios release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: tandem-ios
+          name: Tandem for iPhone (SideStore)
+          body: |
+            Latest Tandem build (${{ env.VERSION }}).
+            In SideStore: Sources → + → paste
+            https://github.com/${{ github.repository }}/releases/download/tandem-ios/sidestore-source.json
+          files: |
+            Tandem.ipa
+            sidestore-source.json
+          make_latest: false
