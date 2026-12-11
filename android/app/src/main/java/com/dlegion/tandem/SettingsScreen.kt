@@ -92,6 +92,9 @@ fun SettingsScreen(resumeTick: Int) {
                 androidx.compose.foundation.layout.Spacer(Modifier.padding(5.dp))
                 ServerPanel(refresh)
 
+                SectionTitle("Ring sync")
+                RingPanel(resumeTick + tick)
+
                 SectionTitle("Notifications")
                 NotificationPanel(refresh)
 

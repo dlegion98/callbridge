@@ -125,6 +125,10 @@ data class Pairing(val hosts: List<String>, val port: Int, val token: String, va
             null
         }
 
+        /** The saved code as-is, shown as a QR so the iPhone companion can pair with the same server. */
+        fun rawCode(ctx: Context): String? =
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("code", null)
+
         fun load(ctx: Context): Pairing? =
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("code", null)?.let(::parse)
 

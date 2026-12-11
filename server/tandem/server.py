@@ -14,6 +14,8 @@ Server -> app:
   {"type":"error","message":"..."}
 App -> server:
   {"type":"auth","token":"..."}           (first message, required)
+  {"type":"auth","token":"...","ring":"fold"|"iphone"}   a ring-sync-only connection: no calls, texts or
+                                          notifications, just ring_push / ring_pull (see ring.py)
   {"type":"answer","id":"..."}  {"type":"hangup","id":"..."}  {"type":"dial","number":"..."}
   {"type":"dtmf","digits":"1"}  {"type":"take","id":"..."}    {"type":"give","id":"..."}
   {"type":"notif_action","uid":n,"positive":true}
@@ -36,6 +38,7 @@ from .ancs import Notifications
 from .audio import AudioBridge
 from .maps import Messages
 from .ofono import Telephony
+from .ring import RingStore
 
 log = logging.getLogger("server")
 ACTIVE = {"active"}
@@ -53,6 +56,7 @@ class Bridge:
         self.pending_dial: ServerConnection | None = None
         self.audio_client: ServerConnection | None = None
         self._dirty = asyncio.Event()
+        self.ring = RingStore(config.DATA / "ring.db")
 
     def _changed(self) -> None:
         self._dirty.set()
@@ -176,6 +180,10 @@ class Bridge:
             await ws.close(4003, "bad token")
             return
 
+        if first.get("ring") in ("fold", "iphone"):
+            await self._ring_only(ws, first["ring"])
+            return
+
         log.info("App connected from %s", ws.remote_address)
         self.clients.add(ws)
         # Re-attach audio to a call that lost its app (e.g. the Fold switched networks).
@@ -206,6 +214,31 @@ class Bridge:
             if self.audio_client is ws:
                 await self._stop_audio()
             log.info("App disconnected")
+
+    # ---------------- ring sync ----------------
+    async def _ring_only(self, ws: ServerConnection, device: str) -> None:
+        """A short ring-sync connection from the Fold or the iPhone. Kept apart from calls and texts."""
+        log.info("Ring sync from the %s (%s)", device, ws.remote_address)
+        try:
+            async for message in ws:
+                if isinstance(message, bytes):
+                    continue
+                msg = json.loads(message)
+                t, req = msg.get("type"), msg.get("req")
+                try:
+                    if t == "ring_push":
+                        res = await asyncio.to_thread(self.ring.push, device, list(msg.get("records") or []))
+                        await self._send(ws, {"type": "ring_pushed", "req": req, **res})
+                    elif t == "ring_pull":
+                        res = await asyncio.to_thread(self.ring.pull, device, int(msg.get("since") or 0))
+                        await self._send(ws, {"type": "ring_records", "req": req, **res})
+                    elif t == "ping":
+                        await self._send(ws, {"type": "pong", "req": req})
+                except Exception as e:
+                    log.warning("ring sync from the %s failed: %s", device, e)
+                    await self._send(ws, {"type": "error", "req": req, "message": str(e)})
+        except ConnectionClosed:
+            pass
 
     async def _command(self, ws: ServerConnection, msg: dict) -> None:
         t = msg.get("type")
@@ -260,8 +293,15 @@ class Bridge:
             await self._send(ws, {"type": "pong"})
         self._changed()
 
+    async def _start_telephony(self) -> None:
+        try:
+            await self.tel.start()
+        except Exception as e:
+            log.error("Calls unavailable (%s); texts, notifications and ring sync carry on", e)
+
     async def run(self) -> None:
-        await self.tel.start()
+        # Listen straight away: oFono can take up to 30 s to appear (or never, without a dongle).
+        asyncio.create_task(self._start_telephony())
         asyncio.create_task(self.sync_loop())
         async with serve(
             self.handler,
@@ -272,7 +312,7 @@ class Bridge:
             # server only checks rarely: fewer wake-ups for the phone's radio.
             ping_interval=300,
             ping_timeout=60,
-            max_size=1 << 18,
+            max_size=1 << 20,  # ring sync batches
         ):
             log.info("Listening on port %d", config.PORT)
             await asyncio.Future()

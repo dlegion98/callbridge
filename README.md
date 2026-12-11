@@ -110,6 +110,32 @@ What you get in direct mode:
 
 If the Fold doesn't show up on the iPhone, turn the switch off and on again and keep the Alerts tab open while you look.
 
+## Ring sync (RingConn on both phones)
+
+The RingConn ring only pairs to one phone at a time, and its app allows one account per phone. Tandem shares the ring's
+data between them: heart rate, resting heart rate, SpO2, breathing rate, steps, active calories and sleep stages, both
+ways, between Health Connect on the Fold and Apple Health on the iPhone. It goes through the home server, which needs
+nothing extra (and works for this even without the Bluetooth dongle).
+
+1. **Fold:** Settings › **Ring sync** › **Turn on ring sync**, and allow everything.
+2. **iPhone:** in SideStore, go to **Sources › +** and add
+   `https://github.com/dlegion98/callbridge/releases/download/tandem-ios/sidestore-source.json`, then install **Tandem**
+   from it. GitHub builds it and SideStore signs it, so no Xcode is needed. Updates show up in SideStore.
+3. On the Fold tap **Pair iPhone**; in Tandem on the iPhone tap **Scan**, point it at the code and allow Health access.
+
+From then on it runs by itself. The Fold syncs every 15 minutes (hourly in battery saver) over its own short connection,
+so it keeps working in direct mode while the main server connection is paused. The iPhone syncs when RingConn writes
+new data, when you open Tandem, and on iOS's background refresh. Each phone only sends what RingConn wrote on it, so it
+doesn't matter which phone the ring is paired to.
+
+- **Steps counted twice?** Pick the source order in Health › Steps › Data Sources & Access on the iPhone, and in
+  Health Connect › App priority on the Fold.
+- **Not shared:** HRV (the two platforms use different HRV measures) and skin temperature (Apple Health doesn't let apps write it).
+- **Free Apple ID:** Tandem uses one of SideStore's 3 app slots and is refreshed every 7 days like your other apps.
+
+Protocol: a ring-only WebSocket connection (`{"type":"auth","token":...,"ring":"fold"|"iphone"}`) with `ring_push` /
+`ring_pull`; see `server/tandem/ring.py`. Tests: `cd server && python -m pytest -q tests/test_ring.py`.
+
 ## Using it
 
 The app has four tabs. On the cover screen they sit along the bottom; unfolded, they move to a rail on the left and screens use the extra width.
@@ -163,6 +189,7 @@ When you travel, switch the iPhone off or put it in Airplane Mode, and EE forwar
 | Part | What it does |
 |---|---|
 | `server/` | Debian container running BlueZ (Bluetooth), oFono (HFP hands-free: the call control), obexd (MAP: texts) and PulseAudio (the call audio), plus a Python service (`tandem/`) that also reads iPhone notifications over ANCS and exposes it all over a TLS WebSocket on port 8765. |
+| `ios/` | Tandem for iPhone: the ring sync companion (SwiftUI + HealthKit), built by CI for SideStore. |
 | `android/` | Kotlin + Jetpack Compose app. A foreground service holds the connection; it shows full-screen call notifications, mirrored iPhone notifications and conversation notifications with Reply. There's a call screen, a dialer, a texts screen and an alerts screen, plus two-way 16 kHz voice audio with echo cancellation. |
 
 Security: the server makes its own certificate and a random access token. The pairing code holds both, and the app pins the certificate's fingerprint, so only your Fold can connect and the traffic is encrypted even on your home Wi-Fi.

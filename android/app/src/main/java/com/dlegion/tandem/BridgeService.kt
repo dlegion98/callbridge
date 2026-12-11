@@ -54,6 +54,7 @@ class BridgeService : Service() {
         scope.launch { Hub.direct.status.collect { updateStatus(Hub.client.state.value) } }
         scope.launch { Hub.direct.battery.collect { lastStatus = null; updateStatus(Hub.client.state.value) } }
         scope.launch { Hub.direct.nowPlaying.collect { showMedia(it) } }
+        scope.launch { RingSync.loop(this@BridgeService) } // ring sync: own short connections, see RingLink
 
         // ----- home-screen widget -----
         scope.launch { Hub.client.state.collect { TandemWidget.update(this@BridgeService) } }
