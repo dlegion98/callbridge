@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.dlegion.callbridge"
-    compileSdk = 35
+    compileSdk = 36 // Health Connect 1.1 needs 36; targetSdk stays 35
 
     defaultConfig {
         applicationId = "com.dlegion.callbridge"

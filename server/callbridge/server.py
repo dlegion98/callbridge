@@ -241,12 +241,16 @@ class Bridge:
             await self._send(ws, {"type": "pong"})
         self._changed()
 
-    async def run(self) -> None:
+    async def _start_telephony(self) -> None:
         try:
             await self.tel.start()
         except Exception as e:
             # Ring sync still works without Bluetooth/oFono; only calls are unavailable.
             log.error("Telephony unavailable (%s) - calls disabled, ring sync still running", e)
+
+    async def run(self) -> None:
+        # Start listening straight away; oFono can take up to 30 s to appear (or never, without a dongle).
+        asyncio.create_task(self._start_telephony())
         asyncio.create_task(self.sync_loop())
         async with serve(
             self.handler,
