@@ -41,6 +41,12 @@ class BridgeService : Service() {
         if (Prefs.directMode(this)) Hub.direct.start()
         scope.launch { Hub.client.state.collect { onState(it) } }
         scope.launch { Hub.direct.status.collect { updateStatus(Hub.client.state.value) } }
+        scope.launch {
+            while (true) {
+                Updater.checkIfDue(this@BridgeService)
+                kotlinx.coroutines.delay(60 * 60 * 1000L)
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

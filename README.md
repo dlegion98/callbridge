@@ -75,7 +75,7 @@ The server logs `iPhone notifications connected` when this works. This is the pa
 
 ## 4. Set up the Fold
 
-1. Install the APK: download [`apk/Tandem.apk`](apk/Tandem.apk) from the repo (it's rebuilt automatically on every change), or get it from the latest Release.
+1. Install the APK: download [`apk/Tandem.apk`](apk/Tandem.apk) from the repo (it's rebuilt automatically on every change), or get it from the latest Release. After that, update from inside the app: the **Calls** tab has an update card, and the app tells you when a new version is out. If Tandem is allowed superuser in KernelSU, updates install silently; otherwise Android asks you to confirm.
 2. Open Tandem → **Scan QR code**, and scan the QR from the container logs. To see it again, run `docker exec tandem tandem-pair`.
 3. Tap every button under **Finish setup**: microphone, notifications, contacts, full-screen calls and background running.
 4. Samsung kills background apps aggressively. Go to **Settings → Battery → Background usage limits → Never sleeping apps** and add **Tandem**.

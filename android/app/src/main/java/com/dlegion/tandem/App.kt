@@ -45,6 +45,9 @@ class App : Application() {
             }
         )
         nm.createNotificationChannel(
+            NotificationChannel(CH_STATUS_UPDATES, "App updates", NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        nm.createNotificationChannel(
             NotificationChannel(CH_IOS, "iPhone notifications", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Notifications from apps on your iPhone"
             }
@@ -58,6 +61,7 @@ class App : Application() {
         const val CH_CALL = "call"
         const val CH_TEXTS = "texts"
         const val CH_IOS = "ios"
+        const val CH_STATUS_UPDATES = "updates"
 
         fun startBridge(ctx: Context) {
             try {

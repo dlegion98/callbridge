@@ -66,6 +66,7 @@ jobs:
           mkdir -p apk
           cp "$RUNNER_TEMP/Tandem.apk" apk/Tandem.apk
           echo "0.1.${{ github.run_number }} built from ${GITHUB_SHA::7}" > apk/VERSION.txt
+          echo '{"code": ${{ github.run_number }}, "name": "0.1.${{ github.run_number }}", "sha": "'"${GITHUB_SHA::7}"'"}' > apk/version.json
           git add apk
           git commit -m "APK 0.1.${{ github.run_number }} [skip ci]" || exit 0
           git push origin "$BRANCH"

@@ -99,6 +99,11 @@ class MainActivity : ComponentActivity() {
 
     private fun takeIntent(intent: Intent?) {
         intent ?: return
+        if (intent.getBooleanExtra(EXTRA_UPDATE, false)) {
+            intent.removeExtra(EXTRA_UPDATE)
+            tab = TAB_CALLS
+            Updater.update(this)
+        }
         if (intent.hasExtra(EXTRA_TAB)) {
             tab = intent.getIntExtra(EXTRA_TAB, TAB_CALLS)
             thread = intent.getStringExtra(EXTRA_THREAD)
@@ -268,6 +273,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    UpdateCard()
                 } else {
                     // ---- dialer ----
                     Text(
@@ -290,6 +296,7 @@ class MainActivity : ComponentActivity() {
                         TextButton(onClick = { number = number.dropLast(1) }) { Text("Delete") }
                     }
                     Spacer(Modifier.height(12.dp))
+                    UpdateCard()
                     TextButton(onClick = {
                         Pairing.clear(this@MainActivity)
                         BridgeService.reload(this@MainActivity)
@@ -339,6 +346,7 @@ class MainActivity : ComponentActivity() {
         const val TAB_ALERTS = 2
         const val EXTRA_TAB = "tab"
         const val EXTRA_THREAD = "thread"
+        const val EXTRA_UPDATE = "update"
 
         /** The conversation on screen right now, so its notification isn't shown on top of it. */
         @Volatile var openThread: String? = null
