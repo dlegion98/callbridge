@@ -108,6 +108,12 @@ The app has four tabs. On the cover screen they sit along the bottom; unfolded, 
 - **Alerts:** what's on the iPhone right now, with its buttons, **Clear all**, and **Mute app**.
 - **Settings:** direct mode, home server pairing, notification options, a permissions checklist, Material You colours, updates and the setup guide.
 
+**Which app is it from?** Tandem matches each iPhone app to its Android version on the Fold. Notifications show that app's icon, and tapping one (or **Open WhatsApp**, **Open Gmail**…) opens it. iPhone Messages and Phone open Tandem's own Texts and Calls tabs; Mail, Calendar, Maps and Music open the Fold's default app of that kind. If an app isn't on the Fold, **Find app** searches the Play Store. Matching uses a list of popular apps, the same app ID on both stores, or an installed app with the same name.
+
+**Direct mode extras:** the iPhone's **battery level** shows in the status bar, the Calls tab and the tile. When music plays on the iPhone, a **Now Playing** card in Alerts and a media notification let you play/pause, skip and change the volume.
+
+**History:** Alerts › History keeps the last 300 iPhone notifications, searchable, even after you clear them.
+
 There's also a Quick Settings tile called **iPhone**: it shows whether the iPhone is connected and turns direct mode on or off.
 
 - **Incoming call:** the Fold rings full-screen. Answer it and the audio comes to the Fold.
