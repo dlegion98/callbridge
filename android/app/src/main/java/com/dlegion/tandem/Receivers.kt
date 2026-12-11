@@ -26,6 +26,6 @@ class ActionReceiver : BroadcastReceiver() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        if (Pairing.load(ctx) != null) App.startBridge(ctx)
+        if (Pairing.load(ctx) != null || Prefs.directMode(ctx)) App.startBridge(ctx)
     }
 }

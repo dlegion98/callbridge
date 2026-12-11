@@ -29,7 +29,8 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
     }
 
     override fun onNotificationsReset(all: List<IosNotification>) {
-        val keep = all.filter(::shouldShow).associateBy { idFor(it.uid) }
+        // Rebuild from whichever link is in charge (direct when the iPhone is with you, else the server).
+        val keep = Hub.currentNotifications().filter(::shouldShow).associateBy { idFor(it.uid) }
         for (sbn in nm.activeNotifications) {
             if (sbn.tag == TAG_IOS && sbn.id !in keep) nm.cancel(TAG_IOS, sbn.id)
         }
@@ -37,14 +38,19 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
     }
 
     private fun shouldShow(n: IosNotification): Boolean {
+        // With the iPhone right here, use the direct link and ignore the server's copy.
+        if (!n.direct && Hub.direct.connected) return false
+        if (n.isCall) return n.direct && !serverHasCalls() // direct mode rings for it; via the server, HFP rings instead
         if (!Prefs.mirrorNotifications(ctx)) return false
-        if (n.isCall) return false // the call itself rings on the Fold already
-        if (n.app == IMESSAGE_APP && Hub.client.state.value.messagesUp) return false // shown as a text instead
+        if (n.app == IMESSAGE_APP && !n.direct && Hub.client.state.value.messagesUp) return false // shown as a text instead
         if (n.app in Prefs.mutedApps(ctx)) return false
         return n.title.isNotBlank() || n.message.isNotBlank()
     }
 
+    private fun serverHasCalls() = Hub.client.state.value.phone != null
+
     private fun post(n: IosNotification, quiet: Boolean) {
+        if (n.isCall) return postCall(n)
         val body = listOf(n.subtitle, n.message).filter { it.isNotBlank() }.joinToString("\n")
         val b = NotificationCompat.Builder(ctx, App.CH_IOS)
             .setSmallIcon(R.drawable.ic_bell)
@@ -59,17 +65,34 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
             .setSilent(quiet)
             .setCategory(categoryFor(n.category))
             .setContentIntent(MainActivity.open(ctx, MainActivity.TAB_ALERTS))
-        if (n.positive.isNotBlank()) b.addAction(0, n.positive, action(n.uid, true))
-        if (n.negative.isNotBlank()) b.addAction(0, n.negative, action(n.uid, false))
+        if (n.positive.isNotBlank()) b.addAction(0, n.positive, action(n.uid, true, n.direct))
+        if (n.negative.isNotBlank()) b.addAction(0, n.negative, action(n.uid, false, n.direct))
         // Swiping it away on the Fold clears it on the iPhone too, when the iPhone offers "Clear".
-        if (n.negative.lowercase() in setOf("clear", "dismiss")) b.setDeleteIntent(action(n.uid, false))
+        if (n.negative.lowercase() in setOf("clear", "dismiss")) b.setDeleteIntent(action(n.uid, false, n.direct))
         nm.notify(TAG_IOS, idFor(n.uid), b.build())
     }
 
-    private fun action(uid: Long, positive: Boolean): PendingIntent = PendingIntent.getBroadcast(
+    /** An iPhone call seen directly over Bluetooth: rings here; Answer/Decline act on the iPhone. */
+    private fun postCall(n: IosNotification) {
+        val caller = Person.Builder().setName(n.title.ifBlank { "iPhone call" }).setImportant(true).build()
+        val note = NotificationCompat.Builder(ctx, App.CH_RING)
+            .setSmallIcon(R.drawable.ic_call)
+            .setContentTitle(n.title.ifBlank { "iPhone call" })
+            .setContentText("Call on your iPhone – the call audio stays on the iPhone or its earbuds")
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setOngoing(true)
+            .setFullScreenIntent(MainActivity.open(ctx, MainActivity.TAB_ALERTS), true)
+            .setStyle(NotificationCompat.CallStyle.forIncomingCall(caller, action(n.uid, false, n.direct), action(n.uid, true, n.direct)))
+            .build()
+        note.flags = note.flags or android.app.Notification.FLAG_INSISTENT
+        nm.notify(TAG_IOS, idFor(n.uid), note)
+    }
+
+    private fun action(uid: Long, positive: Boolean, direct: Boolean = false): PendingIntent = PendingIntent.getBroadcast(
         ctx, (uid * 2 + if (positive) 1 else 0).toInt(),
         Intent(ctx, MirrorReceiver::class.java).setAction(IOS_ACTION)
-            .putExtra(EXTRA_UID, uid).putExtra(EXTRA_POSITIVE, positive),
+            .putExtra(EXTRA_UID, uid).putExtra(EXTRA_POSITIVE, positive).putExtra(EXTRA_DIRECT, direct),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
@@ -155,6 +178,7 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
         const val TEXT_READ = "text_read"
         const val EXTRA_UID = "uid"
         const val EXTRA_POSITIVE = "positive"
+        const val EXTRA_DIRECT = "direct"
         const val EXTRA_THREAD = "thread"
         const val EXTRA_NUMBER = "number"
         const val KEY_REPLY = "reply"
@@ -169,7 +193,7 @@ class MirrorReceiver : BroadcastReceiver() {
         when (intent.action) {
             Mirror.IOS_ACTION -> {
                 val uid = intent.getLongExtra(Mirror.EXTRA_UID, -1)
-                if (uid >= 0) Hub.client.notificationAction(uid, intent.getBooleanExtra(Mirror.EXTRA_POSITIVE, false))
+                if (uid >= 0) Hub.act(uid, intent.getBooleanExtra(Mirror.EXTRA_POSITIVE, false), intent.getBooleanExtra(Mirror.EXTRA_DIRECT, false))
                 ctx.getSystemService(NotificationManager::class.java).cancel(Mirror.TAG_IOS, Mirror.idFor(uid))
             }
             Mirror.TEXT_REPLY -> {
@@ -224,6 +248,9 @@ object Prefs {
 
     fun mirrorNotifications(ctx: Context) = p(ctx).getBoolean("mirror", true)
     fun setMirrorNotifications(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("mirror", on).apply()
+
+    fun directMode(ctx: Context) = p(ctx).getBoolean("direct", false)
+    fun setDirectMode(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("direct", on).apply()
 
     fun mutedApps(ctx: Context): Set<String> = p(ctx).getStringSet("muted", emptySet()) ?: emptySet()
     fun setMuted(ctx: Context, app: String, muted: Boolean) {

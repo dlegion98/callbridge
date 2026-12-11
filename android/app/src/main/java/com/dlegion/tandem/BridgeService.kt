@@ -38,7 +38,9 @@ class BridgeService : Service() {
         super.onCreate()
         goForeground(STATUS_ID, statusNotification("Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         Hub.client.start()
+        if (Prefs.directMode(this)) Hub.direct.start()
         scope.launch { Hub.client.state.collect { onState(it) } }
+        scope.launch { Hub.direct.status.collect { updateStatus(Hub.client.state.value) } }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -49,6 +51,7 @@ class BridgeService : Service() {
     override fun onDestroy() {
         Hub.audio.stop()
         Hub.client.stop()
+        Hub.direct.stop()
         scope.cancel()
         super.onDestroy()
     }
@@ -86,10 +89,14 @@ class BridgeService : Service() {
             }
         }
 
-        // ----- status notification -----
+        updateStatus(s)
+    }
+
+    private fun updateStatus(s: BridgeState) {
         if (!inCallFg) {
-            val text = when (s.link) {
-                Link.NOT_PAIRED -> "Not paired with your server"
+            val direct = Hub.direct.status.value
+            val text = if (direct == DirectLink.Status.CONNECTED) "Connected directly to your iPhone" else when (s.link) {
+                Link.NOT_PAIRED -> if (direct != DirectLink.Status.OFF) "Waiting for your iPhone" else "Not paired with your server"
                 Link.CONNECTING -> "Connecting to home server…"
                 Link.CONNECTED -> when {
                     s.phone != null || s.messagesUp || s.notificationsUp ->

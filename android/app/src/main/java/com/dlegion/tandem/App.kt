@@ -49,7 +49,7 @@ class App : Application() {
                 description = "Notifications from apps on your iPhone"
             }
         )
-        if (Pairing.load(this) != null) startBridge(this)
+        if (Pairing.load(this) != null || Prefs.directMode(this)) startBridge(this)
     }
 
     companion object {
@@ -77,11 +77,24 @@ object Hub {
         private set
     lateinit var mirror: Mirror
         private set
+    lateinit var direct: DirectLink
+        private set
 
     fun init(ctx: Context) {
         client = BridgeClient(ctx.applicationContext)
         audio = CallAudio(ctx.applicationContext, client)
         mirror = Mirror(ctx.applicationContext)
+        direct = DirectLink(ctx.applicationContext)
         client.listener = mirror
+        direct.listener = mirror
     }
+
+    /** Taps a button on an iPhone notification, over whichever link it came from. */
+    fun act(uid: Long, positive: Boolean, direct: Boolean) {
+        if (direct) this.direct.act(uid, positive) else client.notificationAction(uid, positive)
+    }
+
+    /** iPhone notifications to list: straight from the iPhone when it's with you, else via the server. */
+    fun currentNotifications(): List<IosNotification> =
+        if (direct.connected) direct.notifications.value else client.notifications.value
 }

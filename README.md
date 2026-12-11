@@ -8,7 +8,12 @@ Your **iPhone's calls, texts and notifications on your Galaxy Z Fold 7**, using 
                 └ notifications Bluetooth LE (ANCS)     ┘
 ```
 
-The server connects to the iPhone the way a car stereo and a smartwatch do. iOS doesn't let apps read other apps' notifications or your texts, so Bluetooth accessory profiles are the only way in:
+There are two ways to connect, and the app switches between them by itself:
+
+- **Direct mode** (both phones with you): the Fold talks to the iPhone itself over Bluetooth, like a smartwatch. No server, no Wi-Fi. See [Direct mode](#direct-mode-both-phones-with-you).
+- **Home server mode** (iPhone left at home): the server below talks to the iPhone, and the Fold reaches the server from anywhere over Tailscale.
+
+In home server mode, the server connects to the iPhone the way a car stereo and a smartwatch do. iOS doesn't let apps read other apps' notifications or your texts, so Bluetooth accessory profiles are the only way in:
 
 | | What works | Limits (set by iOS) |
 |---|---|---|
@@ -78,6 +83,21 @@ The server logs `iPhone notifications connected` when this works. This is the pa
 The status card should show **Home server: Connected**, plus **Connected** next to iPhone calls, Texts and Notifications.
 
 If you used CallBridge before: the app has a new package name, so uninstall CallBridge, then install Tandem and scan the QR code again. On ZimaOS, remove the old `callbridge` container and install from the new `docker-compose.yml`; then forget "CallBridge" on the iPhone and pair "Tandem".
+
+## Direct mode (both phones with you)
+
+1. Install the app (step 4 above, without the server pairing).
+2. Open the **Alerts** tab and turn on **Connect directly to my iPhone**. Allow **Nearby devices** when asked.
+3. On the iPhone, go to **Settings → Bluetooth**. Your Fold appears under **Other Devices**; tap it and pair. When iOS asks whether the Fold may **receive your notifications**, tap **Allow**.
+4. The card should say **Connected**. From now on the iPhone reconnects whenever the phones are near each other.
+
+What you get in direct mode:
+
+- **Every iPhone notification** on the Fold, with its buttons, and swipe-to-clear.
+- **iPhone calls ring on the Fold** (full screen, with the caller's name) with **Answer** and **Decline**. Answering picks up on the iPhone, so the call audio stays on the iPhone or on earbuds connected to it. Getting the audio onto the Fold needs Bluetooth features Samsung switches off; that's the next thing to try, using your root.
+- **Texts** arrive as notifications (from Messages). Replying from the Fold works in home server mode only for now.
+
+If the Fold doesn't show up on the iPhone, turn the switch off and on again and keep the Alerts tab open while you look.
 
 ## Using it
 

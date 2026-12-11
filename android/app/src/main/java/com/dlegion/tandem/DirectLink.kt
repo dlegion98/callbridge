@@ -1,0 +1,620 @@
+package com.dlegion.tandem
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.ParcelUuid
+import android.util.Log
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Direct mode: the Fold talks to the iPhone itself over Bluetooth Low Energy, the way a
+ * smartwatch does, using Apple's ANCS. No server and no Wi-Fi needed, so it works when
+ * both phones are with you.
+ *
+ * The Fold advertises asking for ANCS; you pair it once from the iPhone's Bluetooth settings.
+ * From then on the iPhone connects whenever it's in range and the Fold reads its notifications,
+ * including incoming calls (with Answer/Decline) and texts.
+ */
+@SuppressLint("MissingPermission") // checked in hasPermissions() before anything runs
+class DirectLink(private val ctx: Context) {
+    enum class Status { OFF, NEEDS_PERMISSION, BLUETOOTH_OFF, WAITING, CONNECTING, CONNECTED }
+
+    private val tag = "DirectLink"
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val manager = ctx.getSystemService(BluetoothManager::class.java)
+    private val adapter: BluetoothAdapter? get() = manager?.adapter
+
+    private val _status = MutableStateFlow(Status.OFF)
+    val status: StateFlow<Status> = _status
+    private val _phone = MutableStateFlow<String?>(null)
+    /** Name of the connected iPhone. */
+    val phone: StateFlow<String?> = _phone
+    private val _notifications = MutableStateFlow<List<IosNotification>>(emptyList())
+    val notifications: StateFlow<List<IosNotification>> = _notifications
+
+    @Volatile var listener: BridgeClient.Listener? = null
+    val connected get() = _status.value == Status.CONNECTED
+
+    private var running = false
+    private var server: BluetoothGattServer? = null
+    /** GATT links to LE devices that connected to us. Only the iPhone (the one with ANCS) becomes `gatt`;
+     *  others, like a Galaxy Watch, stay idle here. */
+    private val candidates = ConcurrentHashMap<String, BluetoothGatt>()
+    @Volatile private var gatt: BluetoothGatt? = null
+    private var advertising = false
+    private var session: Job? = null
+
+    private val items = ConcurrentHashMap<Long, IosNotification>()
+    private val flags = ConcurrentHashMap<Long, Ancs.Source>()
+    private val appNames = ConcurrentHashMap<String, String>()
+    private val fetch = Channel<Long>(Channel.UNLIMITED)
+    private var assembler = Ancs.Assembler()
+    private val waitingNotif = ConcurrentHashMap<Long, CompletableDeferred<Map<Int, String>>>()
+    private val waitingApp = ConcurrentHashMap<String, CompletableDeferred<String>>()
+
+    // One GATT operation at a time; callbacks complete `pending`.
+    private val gattLock = Mutex()
+    @Volatile private var pending: CompletableDeferred<Int>? = null
+
+    init {
+        ctx.getSharedPreferences("ios-apps", Context.MODE_PRIVATE).all.forEach { (k, v) -> (v as? String)?.let { appNames[k] = it } }
+    }
+
+    // ---------------------------------------------------------------- lifecycle
+    fun hasPermissions(): Boolean = Build.VERSION.SDK_INT < 31 || listOf(
+        Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE,
+    ).all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
+
+    @Synchronized
+    fun start() {
+        if (running) return
+        if (Build.VERSION.SDK_INT < 31) {
+            Log.w(tag, "direct mode needs Android 12+")
+            return
+        }
+        if (!hasPermissions()) {
+            _status.value = Status.NEEDS_PERMISSION
+            return
+        }
+        running = true
+        ContextCompat.registerReceiver(
+            ctx, btReceiver,
+            IntentFilter().apply {
+                addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+                addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        scope.launch { fetchWorker() }
+        bringUp()
+    }
+
+    @Synchronized
+    fun stop() {
+        if (!running) {
+            _status.value = Status.OFF
+            return
+        }
+        running = false
+        try { ctx.unregisterReceiver(btReceiver) } catch (_: Exception) {}
+        tearDown()
+        _status.value = Status.OFF
+    }
+
+    /** Call after permissions are granted or the setting changes. */
+    fun restart() {
+        stop()
+        if (Prefs.directMode(ctx)) start()
+    }
+
+    private fun bringUp() {
+        val a = adapter
+        if (a == null || !a.isEnabled) {
+            _status.value = Status.BLUETOOTH_OFF
+            return
+        }
+        if (server == null) server = manager.openGattServer(ctx, serverCallback)
+        // Already connected (e.g. the app restarted): look at those links straight away.
+        manager.getConnectedDevices(BluetoothProfile.GATT).filter(::isCandidate).forEach(::attach)
+        _status.value = Status.WAITING
+        advertise()
+    }
+
+    private fun tearDown() {
+        stopAdvertising()
+        session?.cancel()
+        session = null
+        candidates.values.forEach { try { it.close() } catch (_: Exception) {} }
+        candidates.clear()
+        gatt = null
+        try { server?.close() } catch (_: Exception) {}
+        server = null
+        clearAll()
+    }
+
+    private fun isCandidate(d: BluetoothDevice) = d.type != BluetoothDevice.DEVICE_TYPE_CLASSIC
+
+    private val btReceiver = object : BroadcastReceiver() {
+        @Suppress("DEPRECATION")
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                    val st = i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)
+                    if (st == BluetoothAdapter.STATE_ON) { tearDown(); bringUp() }
+                    if (st == BluetoothAdapter.STATE_OFF) { tearDown(); _status.value = Status.BLUETOOTH_OFF }
+                }
+                BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                    val d = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    else i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                    val st = i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)
+                    val g = d?.let { candidates[it.address] }
+                    if (g != null && st == BluetoothDevice.BOND_BONDED) {
+                        Log.i(tag, "bonded with ${d.address}; looking for notifications again")
+                        g.discoverServices()
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- advertising
+    private val advertiseCallback = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+            advertising = true
+            Log.i(tag, "advertising for iPhone notifications")
+        }
+
+        override fun onStartFailure(errorCode: Int) {
+            advertising = errorCode == ADVERTISE_FAILED_ALREADY_STARTED
+            Log.w(tag, "advertising failed: $errorCode")
+        }
+    }
+
+    private fun advertise() {
+        if (advertising || Build.VERSION.SDK_INT < 31) return
+        val adv = adapter?.bluetoothLeAdvertiser ?: return
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+            .setConnectable(true)
+            .setTimeout(0)
+            .build()
+        // Flags (3) + 128-bit solicitation (18) fit the 31 bytes; the name goes in the scan response.
+        val data = AdvertiseData.Builder()
+            .setIncludeDeviceName(false)
+            .addServiceSolicitationUuid(ParcelUuid(Ancs.SERVICE))
+            .build()
+        val scanResponse = AdvertiseData.Builder().setIncludeDeviceName(true).build()
+        try {
+            adv.startAdvertising(settings, data, scanResponse, advertiseCallback)
+        } catch (e: Exception) {
+            Log.w(tag, "startAdvertising: $e")
+        }
+    }
+
+    private fun stopAdvertising() {
+        if (!advertising) return
+        advertising = false
+        try { adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback) } catch (_: Exception) {}
+    }
+
+    // ---------------------------------------------------------------- connections
+    private val serverCallback = object : BluetoothGattServerCallback() {
+        override fun onConnectionStateChange(d: BluetoothDevice, status: Int, newState: Int) {
+            Log.i(tag, "iPhone link ${d.address}: state $newState")
+            if (newState == BluetoothProfile.STATE_CONNECTED && isCandidate(d)) {
+                attach(d)
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                drop(d.address)
+            }
+        }
+    }
+
+    /** Opens our own GATT client on a device that connected, to see whether it's the iPhone. */
+    @Synchronized
+    private fun attach(d: BluetoothDevice) {
+        if (!running || candidates.containsKey(d.address)) return
+        d.connectGatt(ctx, false, clientCallback, BluetoothDevice.TRANSPORT_LE)?.let { candidates[d.address] = it }
+    }
+
+    @Synchronized
+    private fun drop(address: String) {
+        val g = candidates.remove(address) ?: return
+        try { g.close() } catch (_: Exception) {}
+        if (g != gatt) return
+        Log.i(tag, "iPhone disconnected")
+        session?.cancel()
+        session = null
+        gatt = null
+        _phone.value = null
+        _status.value = if (running) Status.WAITING else Status.OFF
+        clearAll()
+        if (running) advertise()
+    }
+
+    @Synchronized
+    private fun activate(g: BluetoothGatt) {
+        if (gatt != null || session != null) return
+        gatt = g
+        _status.value = Status.CONNECTING
+        stopAdvertising()
+        session = scope.launch { subscribe(g) }
+    }
+
+    private fun clearAll() {
+        items.clear()
+        flags.clear()
+        _notifications.value = emptyList()
+        listener?.onNotificationsReset(emptyList())
+        pending?.cancel()
+        waitingNotif.values.forEach { it.cancel() }
+        waitingNotif.clear()
+        waitingApp.values.forEach { it.cancel() }
+        waitingApp.clear()
+    }
+
+    private val clientCallback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                g.requestMtu(185)
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                drop(g.device.address)
+            }
+        }
+
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            g.discoverServices()
+        }
+
+        override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (g.getService(Ancs.SERVICE) != null) {
+                activate(g)
+            } else if (g.device.bondState == BluetoothDevice.BOND_NONE && g.getService(APPLE_CONTINUITY) != null) {
+                // iOS only shows ANCS to a bonded device you've allowed notifications for.
+                Log.i(tag, "iPhone found but not paired yet; pairing")
+                g.device.createBond()
+            }
+        }
+
+        override fun onServiceChanged(g: BluetoothGatt) {
+            g.discoverServices()
+        }
+
+        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
+            pending?.complete(status)
+        }
+
+        override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
+            pending?.complete(status)
+        }
+
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
+            onPacket(c.uuid, value)
+        }
+
+        @Deprecated("Deprecated in API 33")
+        @Suppress("DEPRECATION")
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
+            if (Build.VERSION.SDK_INT < 33) onPacket(c.uuid, c.value ?: return)
+        }
+    }
+
+    // ---------------------------------------------------------------- GATT operations
+    private suspend fun op(block: () -> Boolean): Int = gattLock.withLock {
+        val d = CompletableDeferred<Int>()
+        pending = d
+        if (!block()) return@withLock -1
+        try { withTimeout(6000) { d.await() } } catch (e: Exception) { -2 }
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun enableNotify(g: BluetoothGatt, c: BluetoothGattCharacteristic): Int {
+        g.setCharacteristicNotification(c, true)
+        val cccd = c.getDescriptor(Ancs.CCCD) ?: return -3
+        return op {
+            if (Build.VERSION.SDK_INT >= 33) {
+                g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothGatt.GATT_SUCCESS
+            } else {
+                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                g.writeDescriptor(cccd)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun writeControl(bytes: ByteArray): Int {
+        val g = gatt ?: return -1
+        val c = g.getService(Ancs.SERVICE)?.getCharacteristic(Ancs.CONTROL_POINT) ?: return -1
+        return op {
+            if (Build.VERSION.SDK_INT >= 33) {
+                g.writeCharacteristic(c, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothGatt.GATT_SUCCESS
+            } else {
+                c.value = bytes
+                g.writeCharacteristic(c)
+            }
+        }
+    }
+
+    private suspend fun subscribe(g: BluetoothGatt) {
+        val svc = g.getService(Ancs.SERVICE) ?: return
+        val data = svc.getCharacteristic(Ancs.DATA_SOURCE)
+        val source = svc.getCharacteristic(Ancs.NOTIFICATION_SOURCE)
+        if (data == null || source == null) return
+        assembler = Ancs.Assembler()
+        // Data Source first, so no attribute reply is missed. A security error here makes Android bond and we retry.
+        for (attempt in 1..5) {
+            val a = enableNotify(g, data)
+            val b = if (a == 0) enableNotify(g, source) else a
+            if (a == 0 && b == 0) {
+                _status.value = Status.CONNECTED
+                _phone.value = (try { g.device.name } catch (_: Exception) { null }) ?: "iPhone"
+                Log.i(tag, "iPhone notifications connected")
+                listener?.onNotificationsReset(emptyList())
+                return
+            }
+            Log.i(tag, "subscribe attempt $attempt failed ($a/$b); waiting for pairing")
+            delay(3000)
+        }
+        Log.w(tag, "could not subscribe to iPhone notifications")
+        synchronized(this) {
+            session = null
+            gatt = null
+        }
+    }
+
+    // ---------------------------------------------------------------- ANCS packets
+    private fun onPacket(uuid: UUID, value: ByteArray) {
+        when (uuid) {
+            Ancs.NOTIFICATION_SOURCE -> Ancs.parseSource(value)?.let(::onSource)
+            Ancs.DATA_SOURCE -> assembler.feed(value).forEach { r ->
+                when (r) {
+                    is Ancs.Reply.Notification -> waitingNotif.remove(r.uid)?.complete(r.attrs)
+                    is Ancs.Reply.App -> waitingApp.remove(r.app)?.complete(r.name)
+                }
+            }
+        }
+    }
+
+    private fun onSource(s: Ancs.Source) {
+        if (s.event == 2) {
+            flags.remove(s.uid)
+            if (items.remove(s.uid) != null) {
+                publish()
+                listener?.onNotificationRemoved(s.uid)
+            }
+            return
+        }
+        flags[s.uid] = s
+        fetch.trySend(s.uid)
+    }
+
+    private suspend fun fetchWorker() {
+        for (uid in fetch) {
+            val s = flags[uid] ?: continue
+            if (gatt == null) continue
+            val d = CompletableDeferred<Map<Int, String>>()
+            waitingNotif[uid] = d
+            val attrs = try {
+                if (writeControl(Ancs.getNotificationAttributes(uid)) != 0) throw IllegalStateException("write failed")
+                withTimeout(5000) { d.await() }
+            } catch (e: Exception) {
+                waitingNotif.remove(uid)
+                assembler = Ancs.Assembler()
+                continue
+            }
+            val app = attrs[Ancs.A_APP].orEmpty()
+            val n = IosNotification(
+                uid = uid,
+                app = app,
+                appName = appName(app),
+                title = attrs[Ancs.A_TITLE].orEmpty(),
+                subtitle = attrs[Ancs.A_SUBTITLE].orEmpty(),
+                message = attrs[Ancs.A_MESSAGE].orEmpty(),
+                time = Ancs.parseDate(attrs[Ancs.A_DATE].orEmpty()) ?: System.currentTimeMillis(),
+                category = s.category,
+                silent = s.silent,
+                preexisting = s.preexisting,
+                positive = if (s.positive) attrs[Ancs.A_POS].orEmpty().ifBlank { "Accept" } else "",
+                negative = if (s.negative) attrs[Ancs.A_NEG].orEmpty().ifBlank { "Clear" } else "",
+                direct = true,
+            )
+            if (flags.containsKey(uid)) {
+                items[uid] = n
+                publish()
+                listener?.onNotification(n)
+            }
+        }
+    }
+
+    private suspend fun appName(app: String): String {
+        if (app.isBlank()) return ""
+        appNames[app]?.let { return it }
+        val d = CompletableDeferred<String>()
+        waitingApp[app] = d
+        val name = try {
+            if (writeControl(Ancs.getAppAttributes(app)) != 0) throw IllegalStateException()
+            withTimeout(4000) { d.await() }
+        } catch (_: Exception) {
+            waitingApp.remove(app)
+            ""
+        }
+        if (name.isNotBlank()) {
+            appNames[app] = name
+            ctx.getSharedPreferences("ios-apps", Context.MODE_PRIVATE).edit().putString(app, name).apply()
+            return name
+        }
+        return app.substringAfterLast('.')
+    }
+
+    private fun publish() {
+        _notifications.value = items.values.sortedByDescending { it.time }
+    }
+
+    // ---------------------------------------------------------------- commands
+    /** Taps a notification's button on the iPhone (e.g. Answer/Decline, Clear). */
+    fun act(uid: Long, positive: Boolean) {
+        scope.launch { writeControl(Ancs.performAction(uid, positive)) }
+    }
+}
+
+/** Apple's "Continuity" GATT service, which iPhones expose before pairing. Used to spot an unpaired iPhone. */
+private val APPLE_CONTINUITY: UUID = UUID.fromString("d0611e78-bbb4-4591-a5f8-487910ae4366")
+
+/** Apple Notification Center Service wire format. */
+object Ancs {
+    val SERVICE: UUID = UUID.fromString("7905f431-b5ce-4e99-a40f-4b1e122d00d0")
+    val NOTIFICATION_SOURCE: UUID = UUID.fromString("9fbf120d-6301-42d9-8c58-25e699a21dbd")
+    val CONTROL_POINT: UUID = UUID.fromString("69d1d8f3-45e1-49a8-9821-9bbdfdaad9d9")
+    val DATA_SOURCE: UUID = UUID.fromString("22eac6e9-24d6-4bb5-be44-b36ace7c7bfb")
+    val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+    const val A_APP = 0
+    const val A_TITLE = 1
+    const val A_SUBTITLE = 2
+    const val A_MESSAGE = 3
+    const val A_DATE = 5
+    const val A_POS = 6
+    const val A_NEG = 7
+
+    /** Attributes we ask for, with max lengths where the attribute takes one. */
+    private val REQUESTED = listOf(A_APP to 0, A_TITLE to 128, A_SUBTITLE to 128, A_MESSAGE to 1024, A_DATE to 0, A_POS to 0, A_NEG to 0)
+
+    private val CATEGORIES = listOf(
+        "other", "incoming_call", "missed_call", "voicemail", "social", "schedule", "email",
+        "news", "health", "business", "location", "entertainment",
+    )
+
+    data class Source(
+        val event: Int, val uid: Long, val category: String,
+        val silent: Boolean, val important: Boolean, val preexisting: Boolean,
+        val positive: Boolean, val negative: Boolean,
+    )
+
+    sealed class Reply {
+        data class Notification(val uid: Long, val attrs: Map<Int, String>) : Reply()
+        data class App(val app: String, val name: String) : Reply()
+    }
+
+    private fun le(b: ByteArray) = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+
+    fun parseSource(v: ByteArray): Source? {
+        if (v.size < 8) return null
+        val f = v[1].toInt() and 0xff
+        val cat = v[2].toInt() and 0xff
+        return Source(
+            event = v[0].toInt() and 0xff,
+            uid = le(v).getInt(4).toLong() and 0xffffffffL,
+            category = CATEGORIES.getOrElse(cat) { "other" },
+            silent = f and 1 != 0, important = f and 2 != 0, preexisting = f and 4 != 0,
+            positive = f and 8 != 0, negative = f and 16 != 0,
+        )
+    }
+
+    fun getNotificationAttributes(uid: Long): ByteArray {
+        val b = ByteBuffer.allocate(5 + REQUESTED.size * 3).order(ByteOrder.LITTLE_ENDIAN)
+        b.put(0).putInt(uid.toInt())
+        for ((attr, max) in REQUESTED) {
+            b.put(attr.toByte())
+            if (max > 0) b.putShort(max.toShort())
+        }
+        return b.array().copyOf(b.position())
+    }
+
+    fun getAppAttributes(app: String): ByteArray = byteArrayOf(1) + app.toByteArray() + byteArrayOf(0, 0)
+
+    fun performAction(uid: Long, positive: Boolean): ByteArray =
+        ByteBuffer.allocate(6).order(ByteOrder.LITTLE_ENDIAN).put(2).putInt(uid.toInt()).put(if (positive) 0 else 1).array()
+
+    fun parseDate(s: String): Long? = try {
+        SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.US).parse(s)?.time
+    } catch (_: Exception) { null }
+
+    /** Data Source replies can be split over several packets; this joins them up. */
+    class Assembler {
+        private var buf = ByteArray(0)
+
+        fun feed(chunk: ByteArray): List<Reply> {
+            buf += chunk
+            val out = mutableListOf<Reply>()
+            while (buf.isNotEmpty()) {
+                val r = tryParse() ?: break
+                out += r.first
+                buf = buf.copyOfRange(r.second, buf.size)
+            }
+            return out
+        }
+
+        private fun attrs(start: Int, count: Int): Pair<Map<Int, String>, Int>? {
+            var p = start
+            val m = HashMap<Int, String>()
+            repeat(count) {
+                if (p + 3 > buf.size) return null
+                val id = buf[p].toInt() and 0xff
+                val len = (buf[p + 1].toInt() and 0xff) or ((buf[p + 2].toInt() and 0xff) shl 8)
+                p += 3
+                if (p + len > buf.size) return null
+                m[id] = String(buf, p, len, Charsets.UTF_8)
+                p += len
+            }
+            return m to p
+        }
+
+        private fun tryParse(): Pair<Reply, Int>? = when (buf[0].toInt()) {
+            0 -> {
+                if (buf.size < 5) null
+                else attrs(5, REQUESTED.size)?.let { (m, end) ->
+                    Reply.Notification(le(buf).getInt(1).toLong() and 0xffffffffL, m) to end
+                }
+            }
+            1 -> {
+                val nul = (1 until buf.size).firstOrNull { buf[it] == 0.toByte() }
+                if (nul == null) null
+                else attrs(nul + 1, 1)?.let { (m, end) ->
+                    Reply.App(String(buf, 1, nul - 1, Charsets.UTF_8), m[0].orEmpty()) to end
+                }
+            }
+            else -> {
+                buf = ByteArray(0)
+                null
+            }
+        }
+    }
+}

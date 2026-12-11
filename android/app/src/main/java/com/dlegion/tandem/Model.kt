@@ -42,6 +42,7 @@ data class IosNotification(
     val preexisting: Boolean,
     val positive: String, // button label, empty if none
     val negative: String,
+    val direct: Boolean = false, // came straight from the iPhone over Bluetooth, not via the server
 ) {
     val isCall get() = category == "incoming_call"
 

@@ -114,9 +114,8 @@ class MainActivity : ComponentActivity() {
     private fun Root() {
         val state by Hub.client.state.collectAsStateWithLifecycle()
         val messages by Hub.client.messages.collectAsStateWithLifecycle()
-        val paired = state.link != Link.NOT_PAIRED || Pairing.load(this) != null
         val unread = messages.count { it.incoming && !it.read }
-        val shown = if (paired) tab else TAB_CALLS
+        val shown = tab
 
         Surface(Modifier.fillMaxSize(), color = Color(0xFF0E1215)) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -127,7 +126,7 @@ class MainActivity : ComponentActivity() {
                         else -> Home()
                     }
                 }
-                if (paired) NavigationBar(containerColor = Color(0xFF151A1F)) {
+                NavigationBar(containerColor = Color(0xFF151A1F)) {
                     NavTab("Calls", R.drawable.ic_call, shown == TAB_CALLS, 0) { tab = TAB_CALLS }
                     NavTab("Texts", R.drawable.ic_bubble, shown == TAB_TEXTS, unread) { tab = TAB_TEXTS }
                     NavTab("Alerts", R.drawable.ic_bell, shown == TAB_ALERTS, 0) { tab = TAB_ALERTS }
@@ -245,6 +244,10 @@ class MainActivity : ComponentActivity() {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("Pair with your home server", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "For when your iPhone is at home. If both phones are with you, use “Connect directly to my iPhone” in the Alerts tab instead.",
+                                fontSize = 13.sp, color = Color(0xFFB0B8BF),
+                            )
                             Text(
                                 "Open the Tandem container's logs on ZimaOS (or run tandem-pair in it), then scan the QR code or paste the code.",
                                 fontSize = 14.sp,

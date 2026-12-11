@@ -37,6 +37,9 @@ jobs:
             echo "::warning::No KEYSTORE_BASE64 secret - APK is signed with a throwaway debug key, so updates will need an uninstall first."
           fi
 
+      - name: Unit tests
+        run: gradle -p android testReleaseUnitTest --no-daemon
+
       - name: Build APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
