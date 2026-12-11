@@ -101,7 +101,14 @@ If the Fold doesn't show up on the iPhone, turn the switch off and on again and 
 
 ## Using it
 
-The app has three tabs: **Calls** (keypad and status), **Texts** (conversations; on the unfolded screen the list and the chat sit side by side) and **Alerts** (what's on the iPhone right now, with a switch to stop mirroring and a "Mute" button per app).
+The app has four tabs. On the cover screen they sit along the bottom; unfolded, they move to a rail on the left and screens use the extra width.
+
+- **Calls:** recent iPhone calls (missed ones in red), with call and text buttons, and a keypad. Status pills at the top show what's connected.
+- **Texts:** conversations with search, a contact picker for new texts, and long-press to copy. Unfolded, the list and the chat sit side by side.
+- **Alerts:** what's on the iPhone right now, with its buttons, **Clear all**, and **Mute app**.
+- **Settings:** direct mode, home server pairing, notification options, a permissions checklist, Material You colours, updates and the setup guide.
+
+There's also a Quick Settings tile called **iPhone**: it shows whether the iPhone is connected and turns direct mode on or off.
 
 - **Incoming call:** the Fold rings full-screen. Answer it and the audio comes to the Fold.
 - **Answering on the iPhone instead:** the server hands the audio back to the iPhone automatically.
