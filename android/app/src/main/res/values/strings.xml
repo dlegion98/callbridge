@@ -1,4 +1,5 @@
 <resources>
-    <string name="app_name">CallBridge</string>
+    <string name="app_name">Tandem</string>
     <string name="call_via_iphone">Call via iPhone</string>
+    <string name="widget_description">Your iPhone at a glance: connection, battery, unread texts and missed calls</string>
 </resources>

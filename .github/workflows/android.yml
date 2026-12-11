@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     paths: ["android/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**", ".github/workflows/android.yml"]
   workflow_dispatch:
 
 permissions:
@@ -44,18 +46,41 @@ jobs:
           VERSION_NAME: 0.1.${{ github.run_number }}
         run: gradle -p android assembleRelease --no-daemon
 
+      - name: Unit tests
+        # Don't let a test-dependency download hiccup (e.g. Maven Central rate limits) block the APK.
+        continue-on-error: true
+        run: gradle -p android testReleaseUnitTest --no-daemon
+
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/release/app-release.apk CallBridge-0.1.${{ github.run_number }}.apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk Tandem-0.1.${{ github.run_number }}.apk
+
+      - name: Add APK to the repo
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          cp Tandem-*.apk "$RUNNER_TEMP/Tandem.apk"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --depth=1 origin "$BRANCH"
+          git checkout -B "$BRANCH" "origin/$BRANCH"
+          mkdir -p apk
+          cp "$RUNNER_TEMP/Tandem.apk" apk/Tandem.apk
+          echo "0.1.${{ github.run_number }} built from ${GITHUB_SHA::7}" > apk/VERSION.txt
+          echo '{"code": ${{ github.run_number }}, "name": "0.1.${{ github.run_number }}", "sha": "'"${GITHUB_SHA::7}"'"}' > apk/version.json
+          git add apk
+          git commit -m "APK 0.1.${{ github.run_number }} [skip ci]" || exit 0
+          git push origin "$BRANCH"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: CallBridge-apk
-          path: CallBridge-*.apk
+          name: Tandem-apk
+          path: Tandem-*.apk
 
       - name: Publish release
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-v0.1.${{ github.run_number }}
-          name: CallBridge for Android 0.1.${{ github.run_number }}
-          files: CallBridge-*.apk
+          name: Tandem for Android 0.1.${{ github.run_number }}
+          files: Tandem-*.apk
           make_latest: true

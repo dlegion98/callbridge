@@ -1,3 +1,0 @@
-#!/bin/sh
-# Prints the pairing code (and QR) for the Fold app.
-cd /app && exec python3 -c "from callbridge import config; config.print_pairing()"

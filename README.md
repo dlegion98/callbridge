@@ -1,12 +1,25 @@
-# CallBridge
+# Tandem
 
-Answer and make your **iPhone's calls on your Android phone** (Galaxy Z Fold 7), using your home server as the bridge.
+Your **iPhone's calls, texts and notifications on your Galaxy Z Fold 7**, using your home server as the bridge. The Fold's own calls and notifications carry on as normal, so one phone shows both.
 
 ```
- caller ──EE──▶ iPhone ──Bluetooth (car-kit / HFP)──▶ ZimaOS server ──Wi-Fi or Tailscale (TLS)──▶ Fold 7 app
+                ┌ calls ─────── Bluetooth HFP (car-kit) ┐
+ iPhone (EE) ───┼ texts ─────── Bluetooth MAP           ├──▶ ZimaOS server ──Wi-Fi or Tailscale (TLS)──▶ Fold 7 app
+                └ notifications Bluetooth LE (ANCS)     ┘
 ```
 
-The server pairs with the iPhone the same way a car stereo does. The iPhone tells it who's calling, and it can answer, hang up, dial and carry the call audio. The Fold app rings like a normal call and sends your voice back. Calls still go out and come in on your EE number.
+There are two ways to connect, and the app switches between them by itself:
+
+- **Direct mode** (both phones with you): the Fold talks to the iPhone itself over Bluetooth, like a smartwatch. No server, no Wi-Fi. See [Direct mode](#direct-mode-both-phones-with-you).
+- **Home server mode** (iPhone left at home): the server below talks to the iPhone, and the Fold reaches the server from anywhere over Tailscale.
+
+In home server mode, the server connects to the iPhone the way a car stereo and a smartwatch do. iOS doesn't let apps read other apps' notifications or your texts, so Bluetooth accessory profiles are the only way in:
+
+| | What works | Limits (set by iOS) |
+|---|---|---|
+| **Calls** | Rings on the Fold, answer/decline/dial, call audio on the Fold | The iPhone rings too |
+| **Texts** | SMS and most iMessages arrive in the **Texts** tab and as notifications; reply from the notification or the app | Sent from the Fold as an SMS. No photos, no group chats, recent messages only |
+| **Notifications** | Every iPhone app's notifications, with their buttons (e.g. Clear, Accept); swipe away to clear on the iPhone | No replying to WhatsApp etc. from the notification |
 
 ## What you need
 
@@ -16,19 +29,19 @@ The server pairs with the iPhone the same way a car stereo does. The iPhone tell
 
 ## 1. Put the project on GitHub
 
-Create an empty repo called `callbridge` on your account and push this folder to it. Two workflows run:
+The code lives in `dlegion98/tandem` (renamed from `callbridge`). Two workflows run on every push to `main`:
 
-- **Server image**: builds `ghcr.io/dlegion98/callbridge-server:latest`. After the first build, open GitHub → your profile → Packages → `callbridge-server` → Package settings and **change visibility to Public**. Otherwise ZimaOS can't pull it unless you log in.
+- **Server image**: builds `ghcr.io/dlegion98/tandem-server:latest`. After the first build, open GitHub → your profile → Packages → `tandem-server` → Package settings and **change visibility to Public**. Otherwise ZimaOS can't pull it unless you log in.
 - **Android app**: builds the APK and publishes it as a GitHub Release.
 
 ### Signing key (do this once, so updates install over the top)
 
 ```bash
-keytool -genkeypair -v -keystore callbridge.jks -alias callbridge -keyalg RSA -keysize 4096 -validity 36500
-base64 -i callbridge.jks | pbcopy   # macOS: copies it to the clipboard
+keytool -genkeypair -v -keystore tandem.jks -alias tandem -keyalg RSA -keysize 4096 -validity 36500
+base64 -i tandem.jks | pbcopy   # macOS: copies it to the clipboard
 ```
 
-In the repo, go to Settings → Secrets and variables → Actions and add `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` (`callbridge`) and `KEY_PASSWORD`. Keep `callbridge.jks` safe and don't commit it.
+In the repo, go to Settings → Secrets and variables → Actions and add `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` (`tandem`) and `KEY_PASSWORD`. Keep `tandem.jks` safe and don't commit it.
 
 ## 2. Run the server on ZimaOS
 
@@ -43,23 +56,82 @@ The container runs its own BlueZ, so if ZimaOS itself ever starts a Bluetooth se
 Over SSH on the server:
 
 ```bash
-docker exec callbridge callbridge-btpair     # opens a 3-minute pairing window
+docker exec tandem tandem-btpair     # opens a 3-minute pairing window
 ```
 
-On the iPhone, go to **Settings → Bluetooth** and tap **CallBridge**, then tap **Pair**. Allow "Show notifications" and "Sync contacts" if iOS asks; they're optional. From then on the server reconnects to the iPhone on its own whenever it's in range.
+On the iPhone, go to **Settings → Bluetooth** and tap **Tandem**, then tap **Pair**. When iOS asks, **allow "Show Notifications"** (this is what shares your texts) and "Sync Contacts". From then on the server reconnects to the iPhone on its own whenever it's in range.
 
 Also on the iPhone, check **Settings → Accessibility → Touch → Call Audio Routing** is set to **Automatic**.
 
+**Texts:** if you missed the prompt, go to **Settings → Bluetooth → ⓘ next to Tandem** and turn on **Show Notifications**.
+
+**Notifications (all apps):** these come over Bluetooth LE, which iOS treats as a second connection:
+
+1. Run `docker exec tandem tandem-btpair` again.
+2. On the iPhone, in **Settings → Bluetooth**, a second **Tandem** may appear under Other Devices. Tap it and pair. If iOS asks to **allow Tandem to receive your notifications**, tap Allow.
+3. In the app, the **Alerts** tab should say *Connected to your iPhone*.
+
+The server logs `iPhone notifications connected` when this works. This is the part most likely to need tweaking for your iPhone and dongle, so send me the logs if it doesn't connect.
+
 ## 4. Set up the Fold
 
-1. Install the APK from the repo's latest Release.
-2. Open CallBridge → **Scan QR code**, and scan the QR from the container logs. To see it again, run `docker exec callbridge callbridge-pair`.
+1. Install the APK: download [`apk/Tandem.apk`](apk/Tandem.apk) from the repo (it's rebuilt automatically on every change), or get it from the latest Release. After that, update from inside the app: the **Calls** tab has an update card, and the app tells you when a new version is out. If Tandem is allowed superuser in KernelSU, updates install silently; otherwise Android asks you to confirm.
+2. Open Tandem → **Scan QR code**, and scan the QR from the container logs. To see it again, run `docker exec tandem tandem-pair`.
 3. Tap every button under **Finish setup**: microphone, notifications, contacts, full-screen calls and background running.
-4. Samsung kills background apps aggressively. Go to **Settings → Battery → Background usage limits → Never sleeping apps** and add **CallBridge**.
+4. Samsung kills background apps aggressively. Go to **Settings → Battery → Background usage limits → Never sleeping apps** and add **Tandem**.
 
-The status card should show **Home server: Connected** and **iPhone: … connected**.
+The status card should show **Home server: Connected**, plus **Connected** next to iPhone calls, Texts and Notifications.
+
+If you used CallBridge before: the app has a new package name, so uninstall CallBridge, then install Tandem and scan the QR code again. On ZimaOS, remove the old `callbridge` container and install from the new `docker-compose.yml`; then forget "CallBridge" on the iPhone and pair "Tandem".
+
+## Battery
+
+Tandem keeps one quiet connection open and only wakes the radio for actual calls, texts and notifications, plus an occasional keep-alive. In **Settings › Battery**:
+
+- **Automatic** (default): normal, switching to battery saver whenever the phone's Power saving is on.
+- **Normal:** keep-alive every 90 seconds; notices a dropped connection quickly.
+- **Battery saver:** keep-alive every 4 minutes, slower reconnect attempts (up to 10 minutes apart), lowest Bluetooth power, and update checks once a day.
+- **Pause home server when iPhone is nearby** (on by default): while the iPhone is connected directly it's with you, so the server link is dropped and picked up again when the iPhone goes out of range.
+
+Direct mode always uses low-power Bluetooth advertising and a slow connection interval once connected. Calls, texts and notifications still arrive instantly in every mode.
+
+## Direct mode (both phones with you)
+
+1. Install the app (step 4 above, without the server pairing).
+2. Open the **Alerts** tab and turn on **Connect directly to my iPhone**. Allow **Nearby devices** when asked.
+3. On the iPhone, go to **Settings → Bluetooth**. Your Fold appears under **Other Devices**; tap it and pair. When iOS asks whether the Fold may **receive your notifications**, tap **Allow**.
+4. The card should say **Connected**. From now on the iPhone reconnects whenever the phones are near each other.
+
+What you get in direct mode:
+
+- **Every iPhone notification** on the Fold, with its buttons, and swipe-to-clear.
+- **iPhone calls ring on the Fold** (full screen, with the caller's name) with **Answer** and **Decline**. Answering picks up on the iPhone, so the call audio stays on the iPhone or on earbuds connected to it. Getting the audio onto the Fold needs Bluetooth features Samsung switches off; that's the next thing to try, using your root.
+- **Texts** arrive as notifications (from Messages). Replying from the Fold works in home server mode only for now.
+
+If the Fold doesn't show up on the iPhone, turn the switch off and on again and keep the Alerts tab open while you look.
 
 ## Using it
+
+The app has four tabs. On the cover screen they sit along the bottom; unfolded, they move to a rail on the left and screens use the extra width.
+
+- **Calls:** recent iPhone calls (missed ones in red), with call and text buttons, and a keypad. Status pills at the top show what's connected.
+- **Texts:** conversations with search, a contact picker for new texts, and long-press to copy. Unfolded, the list and the chat sit side by side.
+- **Alerts:** what's on the iPhone right now, with its buttons, **Clear all**, and **Mute app**.
+- **Settings:** direct mode, home server pairing, notification options, a permissions checklist, Material You colours, updates and the setup guide.
+
+**Which app is it from?** Tandem matches each iPhone app to its Android version on the Fold. Notifications show that app's icon, and tapping one (or **Open WhatsApp**, **Open Gmail**…) opens it. iPhone Messages and Phone open Tandem's own Texts and Calls tabs; Mail, Calendar, Maps and Music open the Fold's default app of that kind. If an app isn't on the Fold, **Find app** searches the Play Store. Matching uses a list of popular apps, the same app ID on both stores, or an installed app with the same name.
+
+**Direct mode extras:** the iPhone's **battery level** shows in the status bar, the Calls tab and the tile. When music plays on the iPhone, a **Now Playing** card in Alerts and a media notification let you play/pause, skip and change the volume.
+
+**History:** Alerts › History keeps iPhone notifications, searchable, even after you clear them. In **Settings › Notification history**, choose how long to keep them (1 day, 1 week, 30 days, 3 months, 1 year or forever; 30 days to start). History survives app updates, is included in your phone's backup (together with call history and settings, never the server pairing code), and can be **exported** to a JSON file and **imported** back, for example after a reset.
+
+**Quiet hours** (Settings › Notifications): iPhone notifications and texts arrive silently between the times you pick; calls still ring.
+
+**Widget:** long-press the home screen › Widgets › Tandem for an "iPhone at a glance" widget: connection, battery, unread texts and missed calls.
+
+**If something goes wrong:** after a crash, the Calls tab shows a banner with **Share report**; any time, use Settings › Help & diagnostics › **Share diagnostics**. Reports include the app version, phone model, connection status, recent errors and Tandem's own log only.
+
+There's also a Quick Settings tile called **iPhone**: it shows whether the iPhone is connected and turns direct mode on or off.
 
 - **Incoming call:** the Fold rings full-screen. Answer it and the audio comes to the Fold.
 - **Answering on the iPhone instead:** the server hands the audio back to the iPhone automatically.
@@ -81,7 +153,8 @@ When you travel, switch the iPhone off or put it in Airplane Mode, and EE forwar
 ## Limitations of this first version
 
 - The iPhone also rings. Use a Focus mode on it if that bothers you.
-- Texts aren't relayed yet.
+- Everything goes through the home server, so the iPhone has to be at home, within Bluetooth range of it. A direct Fold-to-iPhone mode for when both phones are with you is the next step.
+- Messages notifications from the iPhone are hidden while texts are connected, so you don't get each one twice.
 - Audio is sent uncompressed (about 256 kbit/s each way). That's fine on Wi-Fi and 4G/5G, but Opus compression is the obvious next step for weak signal.
 - One iPhone per server.
 
@@ -89,9 +162,9 @@ When you travel, switch the iPhone off or put it in Airplane Mode, and EE forwar
 
 | Part | What it does |
 |---|---|
-| `server/` | Debian container running BlueZ (Bluetooth), oFono (HFP hands-free: the call control) and PulseAudio (the call audio), plus a Python service (`callbridge/`) that exposes it all over a TLS WebSocket on port 8765. |
-| `android/` | Kotlin + Jetpack Compose app. It has a foreground service that holds the connection, full-screen call notifications, a call screen, a dialer and two-way 16 kHz voice audio with echo cancellation. |
+| `server/` | Debian container running BlueZ (Bluetooth), oFono (HFP hands-free: the call control), obexd (MAP: texts) and PulseAudio (the call audio), plus a Python service (`tandem/`) that also reads iPhone notifications over ANCS and exposes it all over a TLS WebSocket on port 8765. |
+| `android/` | Kotlin + Jetpack Compose app. A foreground service holds the connection; it shows full-screen call notifications, mirrored iPhone notifications and conversation notifications with Reply. There's a call screen, a dialer, a texts screen and an alerts screen, plus two-way 16 kHz voice audio with echo cancellation. |
 
 Security: the server makes its own certificate and a random access token. The pairing code holds both, and the app pins the certificate's fingerprint, so only your Fold can connect and the traffic is encrypted even on your home Wi-Fi.
 
-Protocol: JSON text frames for control (`state`, `answer`, `hangup`, `dial`, `dtmf`, `take`, `give`) and binary frames for audio (16 kHz mono s16le, 20 ms per frame). See `server/callbridge/server.py`.
+Protocol: JSON text frames for control (calls: `state`, `answer`, `hangup`, `dial`, `dtmf`, `take`, `give`; notifications: `notifs`, `notif`, `notif_removed`, `notif_action`; texts: `messages`, `message`, `send_text`, `read`) and binary frames for audio (16 kHz mono s16le, 20 ms per frame). See `server/tandem/server.py`.

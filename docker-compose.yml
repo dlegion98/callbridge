@@ -1,26 +1,26 @@
-# CallBridge server for ZimaOS (App Store > Custom Install > Import, or `docker compose up -d`).
-name: callbridge
+# Tandem server for ZimaOS (App Store > Custom Install > Import, or `docker compose up -d`).
+name: tandem
 services:
-  callbridge:
-    image: ghcr.io/dlegion98/callbridge-server:latest
-    container_name: callbridge
+  tandem:
+    image: ghcr.io/dlegion98/tandem-server:latest
+    container_name: tandem
     restart: unless-stopped
     # Bluetooth needs the host network and raw access to the adapter.
     network_mode: host
     privileged: true
     environment:
-      CALLBRIDGE_PORT: "8765"
+      TANDEM_PORT: "8765"
       # Addresses the Fold should try, in order. Leave empty to auto-detect
       # (home LAN IP, then Tailscale IP). Example: "192.168.1.227,100.101.133.45"
-      CALLBRIDGE_HOSTS: ""
+      TANDEM_HOSTS: ""
       TZ: Europe/London
     volumes:
-      - /DATA/AppData/callbridge/data:/data
-      - /DATA/AppData/callbridge/bluetooth:/var/lib/bluetooth
+      - /DATA/AppData/tandem/data:/data
+      - /DATA/AppData/tandem/bluetooth:/var/lib/bluetooth
     x-casaos:
-      main: callbridge
+      main: tandem
       title:
-        en_us: CallBridge
+        en_us: Tandem
       description:
         en_us: Get your iPhone's calls on your Android phone.
       category: Utilities
