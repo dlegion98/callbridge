@@ -73,7 +73,7 @@ fun SettingsScreen(resumeTick: Int) {
     val ctx = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     @Suppress("UNUSED_VARIABLE") val t = resumeTick + tick
-    val refresh = { tick++ }
+    val refresh: () -> Unit = { tick++ }
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Settings")
