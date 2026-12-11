@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -113,20 +114,22 @@ class CallActivity : ComponentActivity() {
             setProximity(call != null && call.isLive && call.here && !speaker)
         }
 
-        Surface(Modifier.fillMaxSize(), color = Color(0xFF101418)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(
                 Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Spacer(Modifier.height(48.dp))
-                Text("iPhone call", color = Color(0xFF9AA4AE), fontSize = 15.sp)
-                Spacer(Modifier.height(12.dp))
+                Text("iPhone call", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
+                Spacer(Modifier.height(20.dp))
+                Avatar(call?.let { BridgeService.displayName(ctx, it) } ?: "?", size = 96)
+                Spacer(Modifier.height(16.dp))
                 Text(
                     call?.let { BridgeService.displayName(ctx, it) } ?: "Call ended",
-                    fontSize = 34.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+                    fontSize = 34.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface,
                 )
                 if (call != null && call.number.isNotBlank()) {
-                    Text(call.number, color = Color(0xFF9AA4AE), fontSize = 16.sp)
+                    Text(call.number, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 16.sp)
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
@@ -138,7 +141,7 @@ class CallActivity : ComponentActivity() {
                         call.isLive -> formatDuration(now - activeSince)
                         else -> call.state
                     },
-                    color = Color(0xFFCFD6DC), fontSize = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 18.sp,
                 )
 
                 Spacer(Modifier.weight(1f))
@@ -165,14 +168,14 @@ class CallActivity : ComponentActivity() {
                     when {
                         call == null -> {}
                         call.isRinging -> {
-                            RoundAction("Decline", Red) { Hub.client.hangup(call.id) }
+                            RoundAction("Decline", Red, R.drawable.ic_call_end) { Hub.client.hangup(call.id) }
                             RoundAction("Answer", Green) { answer(call.id) }
                         }
                         call.isLive && !call.here -> {
-                            RoundAction("End", Red) { Hub.client.hangup(call.id) }
+                            RoundAction("End", Red, R.drawable.ic_call_end) { Hub.client.hangup(call.id) }
                             RoundAction("Take here", Green) { Hub.client.take(call.id) }
                         }
-                        else -> RoundAction("End", Red) { Hub.client.hangup(call.id) }
+                        else -> RoundAction("End", Red, R.drawable.ic_call_end) { Hub.client.hangup(call.id) }
                     }
                 }
             }

@@ -20,11 +20,14 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
 
     // ---------------- iPhone notifications ----------------
     override fun onNotification(n: IosNotification) {
+        if (n.direct && n.isCall && !n.preexisting) CallLog.directRinging(n.uid, n.title)
+        if (n.direct && n.category == "missed_call" && !n.preexisting) CallLog.directMissed(n.title)
         if (!shouldShow(n)) return
         post(n, quiet = n.silent || n.preexisting)
     }
 
     override fun onNotificationRemoved(uid: Long) {
+        CallLog.directEnded(uid)
         nm.cancel(TAG_IOS, idFor(uid))
     }
 
@@ -193,6 +196,9 @@ class MirrorReceiver : BroadcastReceiver() {
         when (intent.action) {
             Mirror.IOS_ACTION -> {
                 val uid = intent.getLongExtra(Mirror.EXTRA_UID, -1)
+                if (uid >= 0 && intent.getBooleanExtra(Mirror.EXTRA_DIRECT, false)) {
+                    CallLog.directAction(uid, intent.getBooleanExtra(Mirror.EXTRA_POSITIVE, false))
+                }
                 if (uid >= 0) Hub.act(uid, intent.getBooleanExtra(Mirror.EXTRA_POSITIVE, false), intent.getBooleanExtra(Mirror.EXTRA_DIRECT, false))
                 ctx.getSystemService(NotificationManager::class.java).cancel(Mirror.TAG_IOS, Mirror.idFor(uid))
             }
@@ -248,6 +254,9 @@ object Prefs {
 
     fun mirrorNotifications(ctx: Context) = p(ctx).getBoolean("mirror", true)
     fun setMirrorNotifications(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("mirror", on).apply()
+
+    fun dynamicColour(ctx: Context) = p(ctx).getBoolean("dynamic_colour", true)
+    fun setDynamicColour(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("dynamic_colour", on).apply()
 
     fun directMode(ctx: Context) = p(ctx).getBoolean("direct", false)
     fun setDirectMode(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("direct", on).apply()

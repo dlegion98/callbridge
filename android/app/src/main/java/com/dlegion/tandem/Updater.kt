@@ -105,7 +105,7 @@ object Updater {
         if (p.getLong("notified", 0) >= r.code) return
         p.edit().putLong("notified", r.code).apply()
         val n = NotificationCompat.Builder(ctx, App.CH_STATUS_UPDATES)
-            .setSmallIcon(R.drawable.ic_call)
+            .setSmallIcon(R.drawable.ic_tandem)
             .setContentTitle("Tandem ${r.name} is available")
             .setContentText("Tap to update")
             .setAutoCancel(true)

@@ -63,6 +63,7 @@ class BridgeService : Service() {
     }
 
     private fun onState(s: BridgeState) {
+        CallLog.trackServer(s.calls)
         // ----- ringing -----
         val ringing = s.calls.firstOrNull { it.isRinging }
         if (ringing != null && ringing.id != ringingId) {
@@ -156,11 +157,12 @@ class BridgeService : Service() {
     )
 
     private fun statusNotification(text: String) = NotificationCompat.Builder(this, App.CH_STATUS)
-        .setSmallIcon(R.drawable.ic_call)
+        .setSmallIcon(R.drawable.ic_tandem)
         .setContentTitle("Tandem")
         .setContentText(text)
         .setOngoing(true)
         .setContentIntent(openApp())
+        .setSilent(true)
         .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         .build()
 

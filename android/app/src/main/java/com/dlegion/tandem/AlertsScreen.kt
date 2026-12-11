@@ -1,116 +1,93 @@
 package com.dlegion.tandem
 
-import android.Manifest
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Switch
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-/** Notifications currently on the iPhone, with their buttons, plus what to mirror. */
+/** Notifications currently on the iPhone, with their buttons. */
 @Composable
-fun AlertsScreen() {
+fun AlertsScreen(onOpenSettings: () -> Unit) {
     val ctx = LocalContext.current
     val serverItems by Hub.client.notifications.collectAsStateWithLifecycle()
     val directItems by Hub.direct.notifications.collectAsStateWithLifecycle()
     val direct by Hub.direct.status.collectAsStateWithLifecycle()
-    val directPhone by Hub.direct.phone.collectAsStateWithLifecycle()
     val state by Hub.client.state.collectAsStateWithLifecycle()
-    val items = if (direct == DirectLink.Status.CONNECTED) directItems else serverItems
-    val linkUp = direct == DirectLink.Status.CONNECTED || state.notificationsUp
-    var tick by remember { mutableIntStateOf(0) } // redraw after a settings change
+    var tick by remember { mutableIntStateOf(0) }
     @Suppress("UNUSED_VARIABLE") val t = tick
-    val mirror = Prefs.mirrorNotifications(ctx)
+    val directUp = direct == DirectLink.Status.CONNECTED
+    val items = if (directUp) directItems else serverItems
+    val linkUp = directUp || state.notificationsUp
     val muted = Prefs.mutedApps(ctx)
     val visible = items.filter { it.title.isNotBlank() || it.message.isNotBlank() }
+    val clearable = visible.filter { it.negative.lowercase() in setOf("clear", "dismiss") }
 
-    LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2026)), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Show iPhone notifications here", color = Color.White)
-                            Text(
-                                when {
-                                    direct == DirectLink.Status.CONNECTED -> "Connected directly to ${directPhone ?: "your iPhone"}"
-                                    state.notificationsUp -> "Connected to your iPhone through your home server"
-                                    else -> "Not connected"
-                                },
-                                color = if (linkUp) Green else Color(0xFFFFC857), fontSize = 13.sp,
-                            )
-                        }
-                        Switch(checked = mirror, onCheckedChange = {
-                            Prefs.setMirrorNotifications(ctx, it)
-                            Hub.mirror.onNotificationsReset(emptyList())
-                            tick++
-                        })
-                    }
-                    if (muted.isNotEmpty()) {
-                        Text("Muted apps (tap to unmute):", color = Color(0xFFB0B8BF), fontSize = 13.sp)
-                        muted.sorted().forEach { app ->
-                            val name = items.firstOrNull { it.app == app }?.appName ?: app.substringAfterLast('.')
-                            TextButton(onClick = {
-                                Prefs.setMuted(ctx, app, false)
-                                Hub.mirror.onNotificationsReset(emptyList())
-                                tick++
-                            }) { Text(name) }
-                        }
-                    }
-                }
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader(
+            "Alerts",
+            actions = {
+                if (clearable.isNotEmpty()) TextButton(onClick = {
+                    clearable.forEach { Hub.act(it.uid, positive = false, direct = it.direct) }
+                }) { Text("Clear all") }
+            },
+            below = {
+                StatusPill(
+                    when {
+                        directUp -> "From your iPhone, nearby"
+                        state.notificationsUp -> "From your iPhone, via home server"
+                        else -> "iPhone not connected"
+                    },
+                    if (linkUp) Health.GOOD else Health.OFF,
+                )
+            },
+        )
+        when {
+            !linkUp && visible.isEmpty() -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                EmptyState(
+                    R.drawable.ic_bell, "Your iPhone isn't connected",
+                    "Turn on direct mode if both phones are with you, or pair your home server.",
+                )
+                Button(onClick = onOpenSettings) { Text("Set up") }
             }
-        }
-        item { DirectCard(direct) }
-        if (visible.isEmpty()) item {
-            Text("Nothing on your iPhone right now.", color = Color(0xFF8A939B), modifier = Modifier.padding(8.dp))
-        }
-        items(visible, key = { it.uid }) { n ->
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF161B20)), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row {
-                        Text(n.appName, color = Color(0xFF8AB4F8), fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        Text(shortTime(n.time), color = Color(0xFF8A939B), fontSize = 12.sp)
-                    }
-                    if (n.title.isNotBlank()) Text(n.title, color = Color.White, fontWeight = FontWeight.SemiBold)
-                    if (n.subtitle.isNotBlank()) Text(n.subtitle, color = Color(0xFFD0D6DB))
-                    if (n.message.isNotBlank()) Text(n.message, color = Color(0xFFD0D6DB))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (n.positive.isNotBlank()) FilledTonalButton(onClick = { Hub.act(n.uid, true, n.direct) }) { Text(n.positive) }
-                        if (n.negative.isNotBlank()) FilledTonalButton(onClick = { Hub.act(n.uid, false, n.direct) }) { Text(n.negative) }
-                        if (n.app.isNotBlank() && n.app !in muted) TextButton(onClick = {
-                            Prefs.setMuted(ctx, n.app, true)
-                            Hub.mirror.onNotificationsReset(emptyList())
-                            tick++
-                        }) { Text("Mute ${n.appName}", color = Color(0xFF8A939B)) }
+            visible.isEmpty() -> EmptyState(R.drawable.ic_bell, "All clear", "No notifications on your iPhone right now.")
+            else -> LazyColumn(
+                Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                items(visible, key = { "${it.direct}:${it.uid}" }) { n ->
+                    AlertCard(n, canMute = n.app.isNotBlank() && n.app !in muted) {
+                        Prefs.setMuted(ctx, n.app, true)
+                        Hub.mirror.onNotificationsReset(emptyList())
+                        tick++
                     }
                 }
             }
@@ -118,56 +95,36 @@ fun AlertsScreen() {
     }
 }
 
-/** Direct mode: the Fold connects to the iPhone itself, for when both phones are with you. */
 @Composable
-private fun DirectCard(status: DirectLink.Status) {
-    val ctx = LocalContext.current
-    var on by remember { mutableStateOf(Prefs.directMode(ctx)) }
-    val askPerms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        Hub.direct.restart()
-    }
-    fun enable(v: Boolean) {
-        on = v
-        Prefs.setDirectMode(ctx, v)
-        if (v) {
-            App.startBridge(ctx)
-            if (!Hub.direct.hasPermissions() && Build.VERSION.SDK_INT >= 31) {
-                askPerms.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE))
-                return
-            }
-        }
-        Hub.direct.restart()
-    }
-    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2026)), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+private fun AlertCard(n: IosNotification, canMute: Boolean, onMute: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = if (n.isCall) c.primaryContainer else c.surfaceContainer),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Connect directly to my iPhone", color = Color.White)
-                    Text("For when both phones are with you. No server or Wi-Fi needed.", color = Color(0xFF8A939B), fontSize = 13.sp)
-                }
-                Switch(checked = on, onCheckedChange = { enable(it) })
+                Avatar(n.appName.ifBlank { "?" }, size = 28)
+                Spacer(Modifier.width(10.dp))
+                Text(n.appName, style = MaterialTheme.typography.labelLarge, color = c.primary, modifier = Modifier.weight(1f))
+                Text(shortTime(n.time), style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
             }
-            if (on) {
-                val (text, color) = when (status) {
-                    DirectLink.Status.CONNECTED -> "Connected" to Green
-                    DirectLink.Status.CONNECTING -> "Connecting…" to Color(0xFFFFC857)
-                    DirectLink.Status.WAITING -> "Waiting for your iPhone" to Color(0xFFFFC857)
-                    DirectLink.Status.BLUETOOTH_OFF -> "Turn Bluetooth on" to Color(0xFFFF8A80)
-                    DirectLink.Status.NEEDS_PERMISSION -> "Needs the Nearby devices permission" to Color(0xFFFF8A80)
-                    DirectLink.Status.OFF -> "Off" to Color(0xFF8A939B)
+            if (n.title.isNotBlank()) Text(n.title, style = MaterialTheme.typography.titleMedium, color = c.onSurface)
+            if (n.subtitle.isNotBlank()) Text(n.subtitle, style = MaterialTheme.typography.bodyMedium, color = c.onSurface)
+            if (n.message.isNotBlank()) Text(n.message, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant,
+                maxLines = 6, overflow = TextOverflow.Ellipsis)
+            if (n.positive.isNotBlank() || n.negative.isNotBlank() || canMute) {
+                Row(
+                    Modifier.padding(top = 6.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (n.positive.isNotBlank()) FilledTonalButton(onClick = { Hub.act(n.uid, true, n.direct) }) { Text(n.positive) }
+                    if (n.negative.isNotBlank()) FilledTonalButton(onClick = { Hub.act(n.uid, false, n.direct) }) { Text(n.negative) }
+                    Spacer(Modifier.weight(1f))
+                    if (canMute && !n.isCall) TextButton(onClick = onMute) { Text("Mute app", color = c.onSurfaceVariant) }
                 }
-                Text(text, color = color, fontSize = 14.sp)
-                if (status == DirectLink.Status.NEEDS_PERMISSION) FilledTonalButton(onClick = { enable(true) }) { Text("Allow") }
-                if (status == DirectLink.Status.WAITING) Text(
-                    "First time: on the iPhone, open Settings › Bluetooth, tap this Fold under Other Devices and " +
-                        "pair. When the iPhone asks, allow it to share notifications. After that it reconnects by itself.",
-                    color = Color(0xFFB0B8BF), fontSize = 13.sp,
-                )
-                if (status == DirectLink.Status.CONNECTED) Text(
-                    "Calls ring here with Answer and Decline. The call itself stays on the iPhone (or earbuds connected to it). " +
-                        "Texts arrive as notifications; reply on the iPhone for now.",
-                    color = Color(0xFFB0B8BF), fontSize = 13.sp,
-                )
             }
         }
     }

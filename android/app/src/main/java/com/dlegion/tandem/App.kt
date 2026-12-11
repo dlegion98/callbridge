@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        CallLog.init(this)
         Hub.init(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
