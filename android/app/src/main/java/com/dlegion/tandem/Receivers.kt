@@ -7,7 +7,7 @@ import android.content.Intent
 
 /** Decline / hang up buttons on the call notifications. */
 class ActionReceiver : BroadcastReceiver() {
-    override fun onReceive(ctx: Context, intent: Intent) {
+    override fun onReceive(ctx: Context, intent: Intent): Unit = CrashReporter.guard {
         val id = intent.getStringExtra(CallActivity.EXTRA_ID) ?: return
         when (intent.action) {
             DECLINE -> {
@@ -25,7 +25,7 @@ class ActionReceiver : BroadcastReceiver() {
 }
 
 class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(ctx: Context, intent: Intent) {
+    override fun onReceive(ctx: Context, intent: Intent): Unit = CrashReporter.guard {
         if (Pairing.load(ctx) != null || Prefs.directMode(ctx)) App.startBridge(ctx)
     }
 }

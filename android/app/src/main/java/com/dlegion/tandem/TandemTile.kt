@@ -10,9 +10,9 @@ import android.service.quicksettings.TileService
  * Add it from the Quick Settings edit screen ("iPhone").
  */
 class TandemTile : TileService() {
-    override fun onStartListening() = refresh()
+    override fun onStartListening(): Unit = CrashReporter.guard { refresh() }
 
-    override fun onClick() {
+    override fun onClick(): Unit = CrashReporter.guard {
         val on = !Prefs.directMode(this)
         Prefs.setDirectMode(this, on)
         if (on) App.startBridge(this)

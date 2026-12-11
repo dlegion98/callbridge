@@ -29,23 +29,38 @@ import kotlinx.coroutines.flow.collectLatest
  * and runs call audio while a call is on this phone.
  */
 class BridgeService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + CrashReporter.handler)
     private val nm by lazy { getSystemService(NotificationManager::class.java) }
     private var ringingId: String? = null
     private var inCallFg = false
     private var lastStatus: String? = null
+    private var stopped = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        goForeground(STATUS_ID, statusNotification("Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        // Android kills the whole app if a service started with startForegroundService() doesn't go
+        // foreground in time. If it can't (rare, e.g. started from the background), stop cleanly instead.
+        if (!goForeground(STATUS_ID, statusNotification("Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)) {
+            android.util.Log.w("BridgeService", "couldn't go foreground; stopping")
+            stopped = true
+            stopSelf()
+            return
+        }
         Hub.client.start()
         if (Prefs.directMode(this)) Hub.direct.start()
         scope.launch { Hub.client.state.collect { onState(it) } }
         scope.launch { Hub.direct.status.collect { updateStatus(Hub.client.state.value) } }
         scope.launch { Hub.direct.battery.collect { lastStatus = null; updateStatus(Hub.client.state.value) } }
         scope.launch { Hub.direct.nowPlaying.collect { showMedia(it) } }
+
+        // ----- home-screen widget -----
+        scope.launch { Hub.client.state.collect { TandemWidget.update(this@BridgeService) } }
+        scope.launch { Hub.client.messages.collect { TandemWidget.update(this@BridgeService) } }
+        scope.launch { Hub.direct.status.collect { TandemWidget.update(this@BridgeService) } }
+        scope.launch { Hub.direct.battery.collect { TandemWidget.update(this@BridgeService) } }
+        scope.launch { CallLog.entries.collect { TandemWidget.update(this@BridgeService) } }
 
         // ----- battery -----
         ContextCompat.registerReceiver(
@@ -81,11 +96,17 @@ class BridgeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (stopped) return START_NOT_STICKY
         if (intent?.action == ACTION_RELOAD) Hub.client.reload()
         return START_STICKY
     }
 
     override fun onDestroy() {
+        if (stopped) {
+            scope.cancel()
+            super.onDestroy()
+            return
+        }
         Hub.audio.stop()
         Hub.client.stop()
         Hub.direct.stop()

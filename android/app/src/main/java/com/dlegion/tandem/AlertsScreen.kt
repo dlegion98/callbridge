@@ -129,12 +129,9 @@ fun AlertsScreen(onOpenSettings: () -> Unit) {
                 Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                items(shown, key = { "h:${it.direct}:${it.uid}:${it.time}" }) { n -> AlertCard(n, live = false, canMute = false, onMute = {}) }
+                items(shown) { n -> AlertCard(n, live = false, canMute = false, onMute = {}) }
             }
-            return@Column
-        }
-
-        when {
+        } else when {
             !linkUp && visible.isEmpty() -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 EmptyState(
                     R.drawable.ic_bell, "Your iPhone isn't connected",

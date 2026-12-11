@@ -156,7 +156,7 @@ class BridgeClient(private val ctx: Context) {
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (gen != generation) return
-                handleText(text, host)
+                CrashReporter.guard { handleText(text, host) } // a bad message mustn't drop the connection
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -215,6 +215,7 @@ class BridgeClient(private val ctx: Context) {
                 val arr = msg.optJSONArray("items")
                 val all = (0 until (arr?.length() ?: 0)).map { IosNotification.from(arr!!.getJSONObject(it)) }
                     .filter { it.title.isNotEmpty() || it.message.isNotEmpty() || it.appName.isNotEmpty() }
+                    .distinctBy { it.uid }
                     .sortedByDescending { it.time }
                 _notifications.value = all
                 listener?.onNotificationsReset(all)
@@ -235,7 +236,7 @@ class BridgeClient(private val ctx: Context) {
                 val arr = msg.optJSONArray("items")
                 val fromServer = (0 until (arr?.length() ?: 0)).map { TextMessage.from(arr!!.getJSONObject(it)) }
                 val pending = _messages.value.filter { it.pending || it.failed }
-                _messages.value = (fromServer + pending).sortedByDescending { it.time }
+                _messages.value = (fromServer + pending).distinctBy { it.id }.sortedByDescending { it.time }
             }
             "message" -> {
                 val m = TextMessage.from(msg)

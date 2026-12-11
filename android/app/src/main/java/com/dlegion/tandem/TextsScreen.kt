@@ -349,7 +349,7 @@ private fun NewTextDialog(onDismiss: () -> Unit, onStart: (String) -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(value = number, onValueChange = { number = it }, label = { Text("Phone number") }, singleLine = true)
                 OutlinedButton(onClick = {
-                    pick.launch(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI))
+                    try { pick.launch(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)) } catch (e: Exception) { CrashReporter.record(e, false) }
                 }) {
                     Icon(painterResource(R.drawable.ic_person), null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))

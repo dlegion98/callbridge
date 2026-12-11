@@ -68,7 +68,10 @@ object CallLog {
         return _entries.value.count { it.missed && it.time > seen }
     }
 
-    fun markSeen() = prefs().edit().putLong("seen", System.currentTimeMillis()).apply()
+    fun markSeen() {
+        prefs().edit().putLong("seen", System.currentTimeMillis()).apply()
+        TandemWidget.update(appCtx)
+    }
 
     // ---------------- home server (HFP) calls ----------------
     /** Feed every call-state update; works out answered/missed/duration as calls come and go. */

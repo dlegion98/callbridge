@@ -77,7 +77,7 @@ fun CallsScreen(
 
     fun startCall(n: String) {
         Hub.client.dial(n)
-        ctx.startActivity(Intent(ctx, CallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        ctx.startSafely(Intent(ctx, CallActivity::class.java))
     }
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         val n = pendingDial
@@ -108,6 +108,7 @@ fun CallsScreen(
             actions = { if (log.isNotEmpty()) TextButton(onClick = { CallLog.clear() }) { Text("Clear") } },
             below = { Box(Modifier.horizontalScroll(rememberScrollState())) { ConnectionSummary() } },
         )
+        CrashBanner()
         state.calls.firstOrNull()?.let { c -> OngoingCallBanner(c) }
         if (Pairing.load(ctx) == null && !Prefs.directMode(ctx)) WelcomeCard(onOpenSettings)
 
@@ -273,7 +274,7 @@ private fun DialPanel(number: String, onNumber: (String) -> Unit, canDial: Boole
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = {
-                pickContact.launch(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI))
+                try { pickContact.launch(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)) } catch (e: Exception) { CrashReporter.record(e, false) }
             }, modifier = Modifier.size(56.dp)) { Icon(painterResource(R.drawable.ic_person), "Contacts", tint = c.onSurfaceVariant) }
             RoundAction("Call", if (canDial) Green else c.outline) { dial(number) }
             IconButton(onClick = { onNumber(number.dropLast(1)) }, modifier = Modifier.size(56.dp)) {

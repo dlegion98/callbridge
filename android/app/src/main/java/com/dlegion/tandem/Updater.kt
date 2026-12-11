@@ -47,7 +47,7 @@ object Updater {
         data class Failed(val message: String) : State()
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CrashReporter.handler)
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state
 
@@ -239,7 +239,7 @@ object Updater {
 
 /** Receives results from Android's installer. */
 class UpdateReceiver : BroadcastReceiver() {
-    override fun onReceive(ctx: Context, intent: Intent) {
+    override fun onReceive(ctx: Context, intent: Intent): Unit = CrashReporter.guard {
         if (intent.action == Updater.ACTION_STATUS) Updater.onInstallStatus(ctx, intent)
     }
 }

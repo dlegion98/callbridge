@@ -120,6 +120,9 @@ fun SettingsScreen(resumeTick: Int) {
                 SectionTitle("Updates")
                 UpdateCard()
 
+                SectionTitle("Help & diagnostics")
+                DiagnosticsPanel()
+
                 SectionTitle("About")
                 Panel {
                     Text("Tandem ${Updater.currentName(ctx)}", style = MaterialTheme.typography.titleMedium)
@@ -138,7 +141,7 @@ fun SettingsScreen(resumeTick: Int) {
 }
 
 private fun open(ctx: Context, url: String) =
-    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    ctx.startSafely(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 
 @Composable
 private fun DirectPanel(refresh: () -> Unit) {
@@ -238,7 +241,9 @@ private fun ServerPanel(refresh: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
             )
             Button(onClick = {
-                GmsBarcodeScanning.getClient(ctx).startScan().addOnSuccessListener { b -> b.rawValue?.let { save(it) } }
+                GmsBarcodeScanning.getClient(ctx).startScan()
+                    .addOnSuccessListener { b -> b.rawValue?.let { save(it) } }
+                    .addOnFailureListener { Toast.makeText(ctx, "Scanner unavailable – paste the code instead", Toast.LENGTH_LONG).show() }
             }, modifier = Modifier.fillMaxWidth()) { Text("Scan QR code") }
             OutlinedTextField(
                 value = code, onValueChange = { code = it }, label = { Text("Or paste the pairing code") },
@@ -265,6 +270,8 @@ private fun NotificationPanel(refresh: () -> Unit) {
             Hub.mirror.onNotificationsReset(emptyList())
             refresh()
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        QuietHours(refresh)
         if (muted.isNotEmpty()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text("Muted apps", style = MaterialTheme.typography.labelLarge)
@@ -381,6 +388,28 @@ private fun HistoryPanel() {
 }
 
 @Composable
+private fun QuietHours(refresh: () -> Unit) {
+    val ctx = LocalContext.current
+    val on = Prefs.quietHours(ctx)
+    fun fmt(m: Int) = "%02d:%02d".format(m / 60, m % 60)
+    fun pick(current: Int, onPicked: (Int) -> Unit) {
+        android.app.TimePickerDialog(ctx, { _, h, min -> onPicked(h * 60 + min); refresh() }, current / 60, current % 60, true).show()
+    }
+    SettingSwitch(
+        "Quiet hours",
+        "iPhone notifications and texts arrive silently. Calls still ring.",
+        on,
+    ) { Prefs.setQuietHours(ctx, it); refresh() }
+    if (on) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        val s = Prefs.quietStart(ctx)
+        val e = Prefs.quietEnd(ctx)
+        OutlinedButton(onClick = { pick(s) { Prefs.setQuietTimes(ctx, it, e) } }) { Text("From ${fmt(s)}") }
+        OutlinedButton(onClick = { pick(e) { Prefs.setQuietTimes(ctx, s, it) } }) { Text("Until ${fmt(e)}") }
+        if (Prefs.inQuietHours(ctx)) StatusPill("On now", Health.GOOD)
+    }
+}
+
+@Composable
 private fun PermissionsPanel(refresh: () -> Unit) {
     val ctx = LocalContext.current
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -404,7 +433,7 @@ private fun PermissionsPanel(refresh: () -> Unit) {
             ask.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
         }
         SettingCheck("Full-screen calls", "Incoming calls ring over the lock screen", Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent()) {
-            ctx.startActivity(
+            ctx.startSafely(
                 Intent("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT", Uri.parse("package:${ctx.packageName}"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
@@ -414,7 +443,7 @@ private fun PermissionsPanel(refresh: () -> Unit) {
             "Needed so calls reach you; it doesn't add battery use by itself. Samsung also needs: Battery › Never sleeping apps › Tandem",
             ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName),
         ) {
-            ctx.startActivity(
+            ctx.startSafely(
                 Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )

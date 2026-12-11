@@ -50,7 +50,7 @@ fun UpdateCard() {
                 color = c.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
             )
             OutlinedButton(onClick = {
-                ctx.startActivity(
+                ctx.startSafely(
                     Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}"))
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )

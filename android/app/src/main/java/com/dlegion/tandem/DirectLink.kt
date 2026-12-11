@@ -59,7 +59,7 @@ class DirectLink(private val ctx: Context) {
     enum class Status { OFF, NEEDS_PERMISSION, BLUETOOTH_OFF, WAITING, CONNECTING, CONNECTED }
 
     private val tag = "DirectLink"
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CrashReporter.handler)
     private val manager = ctx.getSystemService(BluetoothManager::class.java)
     private val adapter: BluetoothAdapter? get() = manager?.adapter
 
@@ -189,7 +189,7 @@ class DirectLink(private val ctx: Context) {
 
     private val btReceiver = object : BroadcastReceiver() {
         @Suppress("DEPRECATION")
-        override fun onReceive(c: Context, i: Intent) {
+        override fun onReceive(c: Context, i: Intent): Unit = CrashReporter.guard {
             when (i.action) {
                 BluetoothAdapter.ACTION_STATE_CHANGED -> {
                     val st = i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)
@@ -212,12 +212,12 @@ class DirectLink(private val ctx: Context) {
 
     // ---------------------------------------------------------------- advertising
     private val advertiseCallback = object : AdvertiseCallback() {
-        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?): Unit = CrashReporter.guard {
             advertising = true
             Log.i(tag, "advertising for iPhone notifications")
         }
 
-        override fun onStartFailure(errorCode: Int) {
+        override fun onStartFailure(errorCode: Int): Unit = CrashReporter.guard {
             advertising = errorCode == ADVERTISE_FAILED_ALREADY_STARTED
             Log.w(tag, "advertising failed: $errorCode")
         }
@@ -254,7 +254,7 @@ class DirectLink(private val ctx: Context) {
 
     // ---------------------------------------------------------------- connections
     private val serverCallback = object : BluetoothGattServerCallback() {
-        override fun onConnectionStateChange(d: BluetoothDevice, status: Int, newState: Int) {
+        override fun onConnectionStateChange(d: BluetoothDevice, status: Int, newState: Int): Unit = CrashReporter.guard {
             Log.i(tag, "iPhone link ${d.address}: state $newState")
             if (newState == BluetoothProfile.STATE_CONNECTED && isCandidate(d)) {
                 attach(d)
@@ -311,7 +311,7 @@ class DirectLink(private val ctx: Context) {
     }
 
     private val clientCallback = object : BluetoothGattCallback() {
-        override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+        override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int): Unit = CrashReporter.guard {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 g.requestMtu(185)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -319,11 +319,11 @@ class DirectLink(private val ctx: Context) {
             }
         }
 
-        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int): Unit = CrashReporter.guard {
             g.discoverServices()
         }
 
-        override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+        override fun onServicesDiscovered(g: BluetoothGatt, status: Int): Unit = CrashReporter.guard {
             if (g.getService(Ancs.SERVICE) != null) {
                 activate(g)
             } else if (g.device.bondState == BluetoothDevice.BOND_NONE && g.getService(APPLE_CONTINUITY) != null) {
@@ -333,30 +333,30 @@ class DirectLink(private val ctx: Context) {
             }
         }
 
-        override fun onServiceChanged(g: BluetoothGatt) {
+        override fun onServiceChanged(g: BluetoothGatt): Unit = CrashReporter.guard {
             g.discoverServices()
         }
 
-        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
+        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int): Unit = CrashReporter.guard {
             pending?.complete(status)
         }
 
-        override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
+        override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int): Unit = CrashReporter.guard {
             pending?.complete(status)
         }
 
-        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray): Unit = CrashReporter.guard {
             onPacket(c.uuid, value)
         }
 
-        override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
+        override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, status: Int): Unit = CrashReporter.guard {
             if (status == BluetoothGatt.GATT_SUCCESS) onPacket(c.uuid, value)
             pending?.complete(status)
         }
 
         @Deprecated("Deprecated in API 33")
         @Suppress("DEPRECATION")
-        override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
+        override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int): Unit = CrashReporter.guard {
             if (Build.VERSION.SDK_INT < 33) {
                 if (status == BluetoothGatt.GATT_SUCCESS) c.value?.let { onPacket(c.uuid, it) }
                 pending?.complete(status)
@@ -365,7 +365,7 @@ class DirectLink(private val ctx: Context) {
 
         @Deprecated("Deprecated in API 33")
         @Suppress("DEPRECATION")
-        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic): Unit = CrashReporter.guard {
             if (Build.VERSION.SDK_INT < 33) onPacket(c.uuid, c.value ?: return)
         }
     }
@@ -455,7 +455,7 @@ class DirectLink(private val ctx: Context) {
     }
 
     // ---------------------------------------------------------------- packets
-    private fun onPacket(uuid: UUID, value: ByteArray) {
+    private fun onPacket(uuid: UUID, value: ByteArray): Unit = CrashReporter.guard {
         when (uuid) {
             BATTERY_LEVEL -> if (value.isNotEmpty()) _battery.value = value[0].toInt() and 0xff
             Ams.ENTITY_UPDATE -> {

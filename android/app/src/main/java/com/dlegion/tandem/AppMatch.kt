@@ -136,7 +136,7 @@ object AppMatch {
         icons[pkg]?.let { return it }
         return try {
             ctx.packageManager.getApplicationIcon(pkg).toBitmap(144, 144).also { icons[pkg] = it }
-        } catch (_: PackageManager.NameNotFoundException) { null }
+        } catch (_: Exception) { null }
     }
 
     private fun defaultFor(ctx: Context, category: String): String? =
@@ -163,8 +163,8 @@ object AppMatch {
         val i = intent(ctx, resolve(ctx, n.app, n.appName))
             ?: Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=" + Uri.encode(n.appName)))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try {
-            ctx.startActivity(i)
-        } catch (_: ActivityNotFoundException) {}
+        if (!ctx.startSafely(i) && i.action == Intent.ACTION_VIEW) {
+            ctx.startSafely(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/search?q=" + Uri.encode(n.appName) + "&c=apps")))
+        }
     }
 }

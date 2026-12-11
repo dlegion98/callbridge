@@ -19,7 +19,7 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
     private val nm = ctx.getSystemService(NotificationManager::class.java)
 
     // ---------------- iPhone notifications ----------------
-    override fun onNotification(n: IosNotification) {
+    override fun onNotification(n: IosNotification): Unit = CrashReporter.guard {
         if (n.direct && n.isCall && !n.preexisting) CallLog.directRinging(n.uid, n.title)
         if (n.direct && n.category == "missed_call" && !n.preexisting) CallLog.directMissed(n.title)
         if (!n.isCall) NotificationHistory.record(n)
@@ -27,12 +27,12 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
         post(n, quiet = n.silent || n.preexisting)
     }
 
-    override fun onNotificationRemoved(uid: Long) {
+    override fun onNotificationRemoved(uid: Long): Unit = CrashReporter.guard {
         CallLog.directEnded(uid)
         nm.cancel(TAG_IOS, idFor(uid))
     }
 
-    override fun onNotificationsReset(all: List<IosNotification>) {
+    override fun onNotificationsReset(all: List<IosNotification>): Unit = CrashReporter.guard {
         // Rebuild from whichever link is in charge (direct when the iPhone is with you, else the server).
         val keep = Hub.currentNotifications().filter(::shouldShow).associateBy { idFor(it.uid) }
         for (sbn in nm.activeNotifications) {
@@ -66,7 +66,7 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
             .setShowWhen(true)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
-            .setSilent(quiet)
+            .setSilent(quiet || Prefs.inQuietHours(ctx))
             .setCategory(categoryFor(n.category))
             .setContentIntent(openIntent(n))
         // Show the matching Android app's icon (WhatsApp, Gmail…) when it's installed on the Fold.
@@ -122,7 +122,7 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
     }
 
     // ---------------- texts ----------------
-    override fun onMessage(m: TextMessage, alert: Boolean) {
+    override fun onMessage(m: TextMessage, alert: Boolean): Unit = CrashReporter.guard {
         if (m.incoming && alert && !m.read) showThread(m.thread, quiet = false)
         else if (!m.incoming && isShowing(m.thread)) showThread(m.thread, quiet = true)
     }
@@ -131,7 +131,7 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
         nm.activeNotifications.any { it.tag == TAG_TEXT && it.id == thread.hashCode() }
 
     /** Posts (or refreshes) the conversation notification for one thread. */
-    fun showThread(thread: String, quiet: Boolean) {
+    fun showThread(thread: String, quiet: Boolean): Unit = CrashReporter.guard {
         if (MainActivity.openThread == thread) return // already looking at it
         val all = Hub.client.messages.value.filter { it.thread == thread }.sortedBy { it.time }
         val firstUnread = all.indexOfFirst { it.incoming && !it.read }
@@ -140,7 +140,7 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
             return
         }
         val shown = all.drop(firstUnread).takeLast(8)
-        val last = shown.last { it.incoming }
+        val last = shown.lastOrNull { it.incoming } ?: all.lastOrNull { it.incoming } ?: return
         val sender = Person.Builder().setName(Contacts.name(ctx, last.number) ?: last.name.ifBlank { last.number })
             .setKey(thread).build()
         val me = Person.Builder().setName("You").build()
@@ -172,7 +172,7 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
             .setSmallIcon(R.drawable.ic_bubble)
             .setStyle(style)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setSilent(quiet)
+            .setSilent(quiet || Prefs.inQuietHours(ctx))
             .setOnlyAlertOnce(quiet)
             .setAutoCancel(true)
             .setWhen(last.time)
@@ -207,7 +207,7 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
 
 /** Buttons on mirrored notifications: iPhone actions, text replies and mark-as-read. */
 class MirrorReceiver : BroadcastReceiver() {
-    override fun onReceive(ctx: Context, intent: Intent) {
+    override fun onReceive(ctx: Context, intent: Intent): Unit = CrashReporter.guard {
         when (intent.action) {
             Mirror.IOS_ACTION -> {
                 val uid = intent.getLongExtra(Mirror.EXTRA_UID, -1)
@@ -273,6 +273,22 @@ object Prefs {
 
     fun dynamicColour(ctx: Context) = p(ctx).getBoolean("dynamic_colour", true)
     fun setDynamicColour(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("dynamic_colour", on).apply()
+
+    // Quiet hours: iPhone notifications and texts arrive silently (calls still ring).
+    fun quietHours(ctx: Context) = p(ctx).getBoolean("quiet", false)
+    fun setQuietHours(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("quiet", on).apply()
+    fun quietStart(ctx: Context) = p(ctx).getInt("quiet_start", 22 * 60) // minutes after midnight
+    fun quietEnd(ctx: Context) = p(ctx).getInt("quiet_end", 7 * 60)
+    fun setQuietTimes(ctx: Context, start: Int, end: Int) = p(ctx).edit().putInt("quiet_start", start).putInt("quiet_end", end).apply()
+
+    fun inQuietHours(ctx: Context): Boolean {
+        if (!quietHours(ctx)) return false
+        val c = java.util.Calendar.getInstance()
+        val now = c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
+        val s = quietStart(ctx)
+        val e = quietEnd(ctx)
+        return if (s <= e) now in s until e else now >= s || now < e
+    }
 
     fun directMode(ctx: Context) = p(ctx).getBoolean("direct", false)
     fun setDirectMode(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("direct", on).apply()
