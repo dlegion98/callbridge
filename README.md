@@ -74,7 +74,10 @@ breathing rate, steps, active calories and sleep stages, both ways, between Heal
 It's built into the server, so there's nothing extra to install there, and it works even without the Bluetooth dongle.
 
 1. **Fold:** on the home screen, tap **Turn on ring sync** and allow everything.
-2. **iPhone:** install the **Tandem** app from `ios/` (`brew install xcodegen && cd ios && xcodegen`, open `Tandem.xcodeproj`, pick your Team, Run).
+2. **iPhone:** in SideStore, go to **Sources → +** and add
+   `https://github.com/dlegion98/callbridge/releases/download/tandem-ios/sidestore-source.json`,
+   then install **Tandem** from it. New builds show up as updates there. (No Xcode needed: GitHub builds it, SideStore signs it.
+   With a free Apple ID it uses one of your 3 app slots and SideStore refreshes it every 7 days like your other apps.)
 3. On the Fold, tap **Pair iPhone**. On the iPhone, tap **Scan** and point it at the code, then allow Health access.
 
 It then syncs by itself: the Fold every 15 minutes and whenever it reconnects, and the iPhone when RingConn writes new data,
