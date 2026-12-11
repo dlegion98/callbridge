@@ -31,7 +31,6 @@ object Updater {
     private const val TAG = "Updater"
     private const val REPO = "https://github.com/dlegion98/callbridge/raw" // GitHub redirects here after the rename
     private val BRANCHES = listOf("main", "tandem")
-    private const val CHECK_EVERY_MS = 6 * 60 * 60 * 1000L
     const val ACTION_STATUS = "com.dlegion.tandem.UPDATE_STATUS"
 
     data class Release(val code: Long, val name: String, val branch: String) {
@@ -83,7 +82,7 @@ object Updater {
 
     /** Background check, at most every few hours. */
     fun checkIfDue(ctx: Context) {
-        if (System.currentTimeMillis() - prefs(ctx).getLong("last_check", 0) > CHECK_EVERY_MS) check(ctx, quiet = true)
+        if (System.currentTimeMillis() - prefs(ctx).getLong("last_check", 0) > Power.updateCheckMs) check(ctx, quiet = true)
     }
 
     private fun fetchLatest(): Release? {

@@ -69,6 +69,7 @@ fun ConnectionSummary(modifier: Modifier = Modifier) {
         when {
             directUp -> StatusPill("iPhone nearby" + (battery?.let { " · $it%" } ?: ""), if ((battery ?: 100) <= 15) Health.WAIT else Health.GOOD)
             serverUp -> StatusPill("Home server", Health.GOOD)
+            s.link == Link.PAUSED -> StatusPill("Server paused", Health.OFF)
             direct == DirectLink.Status.WAITING || direct == DirectLink.Status.CONNECTING || s.link == Link.CONNECTING ->
                 StatusPill("Looking for iPhone", Health.WAIT)
             else -> StatusPill("Not connected", Health.OFF)

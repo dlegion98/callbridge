@@ -147,6 +147,13 @@ class DirectLink(private val ctx: Context) {
         _status.value = Status.OFF
     }
 
+    /** Battery mode changed: restart advertising with the new power level (no effect while connected). */
+    fun applyPower() {
+        if (!running || !advertising) return
+        stopAdvertising()
+        advertise()
+    }
+
     /** Call after permissions are granted or the setting changes. */
     fun restart() {
         stop()
@@ -220,7 +227,9 @@ class DirectLink(private val ctx: Context) {
         if (advertising || Build.VERSION.SDK_INT < 31) return
         val adv = adapter?.bluetoothLeAdvertiser ?: return
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+            // Low-power advertising: the iPhone reconnects within a few seconds anyway, at a fraction of the cost.
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
+            .setTxPowerLevel(if (Power.saving.value) AdvertiseSettings.ADVERTISE_TX_POWER_LOW else AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
             .setConnectable(true)
             .setTimeout(0)
             .build()
@@ -415,6 +424,8 @@ class DirectLink(private val ctx: Context) {
                 Log.i(tag, "iPhone notifications connected")
                 listener?.onNotificationsReset(emptyList())
                 extras(g)
+                // Notifications are small and infrequent: a slow connection interval saves a lot of radio time.
+                g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER)
                 return
             }
             Log.i(tag, "subscribe attempt $attempt failed ($a/$b); waiting for pairing")

@@ -268,8 +268,10 @@ class Bridge:
             "0.0.0.0",
             config.PORT,
             ssl=config.ssl_context(),
-            ping_interval=25,
-            ping_timeout=20,
+            # The phone sends the keep-alives (every 1.5–4 min, set by its battery mode), so the
+            # server only checks rarely: fewer wake-ups for the phone's radio.
+            ping_interval=300,
+            ping_timeout=60,
             max_size=1 << 18,
         ):
             log.info("Listening on port %d", config.PORT)

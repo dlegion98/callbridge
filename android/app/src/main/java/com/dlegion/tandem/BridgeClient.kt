@@ -59,6 +59,7 @@ class BridgeClient(private val ctx: Context) {
     private var hostIndex = 0
     private var backoffMs = 2000L
     private var running = false
+    private var paused = false
     private var generation = 0
 
     private val netCallback = object : ConnectivityManager.NetworkCallback() {
@@ -96,8 +97,31 @@ class BridgeClient(private val ctx: Context) {
         connect()
     }
 
+    /** Stops/starts the server connection without forgetting the pairing (battery saving). */
+    fun setPaused(p: Boolean) = main.post {
+        if (paused == p) return@post
+        paused = p
+        if (p) {
+            if (_state.value.calls.isNotEmpty()) { paused = false; return@post } // never drop a call
+            close()
+            _state.value = BridgeState(link = if (pairing == null) Link.NOT_PAIRED else Link.PAUSED, host = _state.value.host)
+        } else {
+            reconnectNow()
+        }
+    }.let { }
+
+    /** Battery mode changed: use the new keep-alive interval (reconnects if no call is in progress). */
+    fun applyPower() = main.post {
+        val p = pairing ?: return@post
+        http = buildClient(p.fingerprint)
+        if (!paused && _state.value.calls.isEmpty() && _state.value.link == Link.CONNECTED) {
+            close()
+            connect()
+        }
+    }.let { }
+
     private fun reconnectNow() {
-        if (!running || pairing == null) return
+        if (!running || pairing == null || paused) return
         if (_state.value.link == Link.CONNECTED) {
             // Network changed: the current route (LAN vs Tailscale) may be dead. Reconnect quietly.
             close()
@@ -115,6 +139,7 @@ class BridgeClient(private val ctx: Context) {
     }
 
     private fun connect() {
+        if (paused) return
         val p = pairing ?: return
         val client = http ?: return
         close()
@@ -153,7 +178,7 @@ class BridgeClient(private val ctx: Context) {
         val p = pairing ?: return@post
         hostIndex++
         val delay = if (!wasConnected && hostIndex % p.hosts.size != 0) 0L else backoffMs.also {
-            backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+            backoffMs = (backoffMs * 2).coerceAtMost(Power.maxRetryMs)
         }
         main.postAtTime({ connect() }, RETRY, android.os.SystemClock.uptimeMillis() + delay)
     }.let { }
@@ -288,7 +313,7 @@ class BridgeClient(private val ctx: Context) {
             .hostnameVerifier { _, _ -> true } // identity is checked by the pinned fingerprint
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
-            .pingInterval(30, TimeUnit.SECONDS)
+            .pingInterval(Power.keepAliveSeconds, TimeUnit.SECONDS) // the only idle traffic; longer = less battery
             .build()
     }
 

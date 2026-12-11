@@ -16,7 +16,9 @@ data class CallInfo(
     val isLive get() = state == "active" || state == "held"
 }
 
-enum class Link { NOT_PAIRED, CONNECTING, CONNECTED }
+enum class Link { NOT_PAIRED, CONNECTING, CONNECTED,
+    /** Deliberately disconnected to save battery (the iPhone is connected directly instead). */
+    PAUSED }
 
 data class BridgeState(
     val link: Link = Link.NOT_PAIRED,

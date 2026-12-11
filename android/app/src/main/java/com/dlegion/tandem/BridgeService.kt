@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.os.PowerManager
+import android.content.IntentFilter
 import android.provider.ContactsContract
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -20,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 
 /**
  * Foreground service that keeps the server connection alive, rings for incoming iPhone calls
@@ -43,6 +46,31 @@ class BridgeService : Service() {
         scope.launch { Hub.direct.status.collect { updateStatus(Hub.client.state.value) } }
         scope.launch { Hub.direct.battery.collect { lastStatus = null; updateStatus(Hub.client.state.value) } }
         scope.launch { Hub.direct.nowPlaying.collect { showMedia(it) } }
+
+        // ----- battery -----
+        ContextCompat.registerReceiver(
+            this, powerReceiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        scope.launch {
+            Power.saving.collect {
+                Hub.client.applyPower()
+                Hub.direct.applyPower()
+                lastStatus = null
+                updateStatus(Hub.client.state.value)
+            }
+        }
+        // While the iPhone is connected directly it's with you, so the home server can't reach it:
+        // drop that connection (after a short grace period) and pick it up again when the iPhone leaves.
+        scope.launch {
+            Hub.direct.status.collectLatest { st ->
+                if (st == DirectLink.Status.CONNECTED && Power.pauseServerWhenNearby()) {
+                    kotlinx.coroutines.delay(20_000)
+                    Hub.client.setPaused(true)
+                } else {
+                    Hub.client.setPaused(false)
+                }
+            }
+        }
         scope.launch {
             while (true) {
                 Updater.checkIfDue(this@BridgeService)
@@ -61,6 +89,7 @@ class BridgeService : Service() {
         Hub.audio.stop()
         Hub.client.stop()
         Hub.direct.stop()
+        try { unregisterReceiver(powerReceiver) } catch (_: Exception) {}
         scope.cancel()
         super.onDestroy()
     }
@@ -109,6 +138,7 @@ class BridgeService : Service() {
             val text = if (direct == DirectLink.Status.CONNECTED) "Connected directly to your iPhone$battery" else when (s.link) {
                 Link.NOT_PAIRED -> if (direct != DirectLink.Status.OFF) "Waiting for your iPhone" else "Not paired with your server"
                 Link.CONNECTING -> "Connecting to home server…"
+                Link.PAUSED -> "Home server paused to save battery"
                 Link.CONNECTED -> when {
                     s.phone != null || s.messagesUp || s.notificationsUp ->
                         "Ready – " + listOfNotNull(
@@ -125,6 +155,10 @@ class BridgeService : Service() {
                 nm.cancel(CALL_ID)
             }
         }
+    }
+
+    private val powerReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) = Power.refresh()
     }
 
     /** Music playing on the iPhone (direct mode): a media notification with previous / play-pause / next. */

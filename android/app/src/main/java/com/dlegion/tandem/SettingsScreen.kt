@@ -95,6 +95,9 @@ fun SettingsScreen(resumeTick: Int) {
                 SectionTitle("Notifications")
                 NotificationPanel(refresh)
 
+                SectionTitle("Battery")
+                BatteryPanel(refresh)
+
                 SectionTitle("Notification history")
                 HistoryPanel()
 
@@ -211,6 +214,7 @@ private fun ServerPanel(refresh: () -> Unit) {
             val (text, colour) = when (s.link) {
                 Link.CONNECTED -> "Connected via ${s.host}" to c.good
                 Link.CONNECTING -> "Connecting${s.host?.let { " to $it" } ?: ""}…" to c.warn
+                Link.PAUSED -> "Paused to save battery while your iPhone is connected directly" to c.onSurfaceVariant
                 Link.NOT_PAIRED -> "Not paired" to c.onSurfaceVariant
             }
             Text(text, color = colour, style = MaterialTheme.typography.labelLarge)
@@ -280,6 +284,45 @@ private fun NotificationPanel(refresh: () -> Unit) {
                 "To mute an app, tap Mute on one of its notifications in Alerts.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+private fun BatteryPanel(refresh: () -> Unit) {
+    val ctx = LocalContext.current
+    val saving by Power.saving.collectAsStateWithLifecycle()
+    var mode by remember { mutableStateOf(Power.mode()) }
+    var pause by remember { mutableStateOf(Power.pauseServerWhenNearby()) }
+    val c = MaterialTheme.colorScheme
+    Panel {
+        Text("Battery use", style = MaterialTheme.typography.bodyLarge)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Power.Mode.entries.forEach { m ->
+                FilterChip(selected = mode == m, onClick = { mode = m; Power.setMode(m); refresh() }, label = { Text(m.label) })
+            }
+        }
+        Text(
+            when (mode) {
+                Power.Mode.AUTO -> "Normal, switching to battery saver whenever your phone's Power saving is on" +
+                    if (Power.phoneSaverOn()) " (it's on now)." else "."
+                Power.Mode.NORMAL -> "Notices a dropped connection within about a minute and a half."
+                Power.Mode.SAVER -> "Checks the connection every 4 minutes, retries less often and uses the lowest Bluetooth power."
+            } + " Calls, texts and notifications still arrive instantly in every mode.",
+            style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
+        )
+        if (saving) StatusPill("Battery saver active", Health.GOOD)
+        HorizontalDivider(color = c.outlineVariant)
+        SettingSwitch(
+            "Pause home server when iPhone is nearby",
+            "While the iPhone is connected directly it's with you, so the server can't reach it. Pausing saves the most battery; " +
+                "turn off if you want server call audio and text replies at home.",
+            pause,
+        ) {
+            pause = it
+            Power.setPauseServerWhenNearby(it)
+            if (!it) Hub.client.setPaused(false)
+            else if (Hub.direct.connected) Hub.client.setPaused(true)
         }
     }
 }
@@ -367,7 +410,8 @@ private fun PermissionsPanel(refresh: () -> Unit) {
             )
         }
         SettingCheck(
-            "Run in the background", "Samsung also needs: Battery › Never sleeping apps › Tandem",
+            "Run in the background",
+            "Needed so calls reach you; it doesn't add battery use by itself. Samsung also needs: Battery › Never sleeping apps › Tandem",
             ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName),
         ) {
             ctx.startActivity(

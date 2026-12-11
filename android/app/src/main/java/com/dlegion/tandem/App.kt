@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        Power.init(this)
         CallLog.init(this)
         NotificationHistory.init(this)
         Hub.init(this)

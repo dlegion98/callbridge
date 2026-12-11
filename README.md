@@ -84,6 +84,17 @@ The status card should show **Home server: Connected**, plus **Connected** next 
 
 If you used CallBridge before: the app has a new package name, so uninstall CallBridge, then install Tandem and scan the QR code again. On ZimaOS, remove the old `callbridge` container and install from the new `docker-compose.yml`; then forget "CallBridge" on the iPhone and pair "Tandem".
 
+## Battery
+
+Tandem keeps one quiet connection open and only wakes the radio for actual calls, texts and notifications, plus an occasional keep-alive. In **Settings › Battery**:
+
+- **Automatic** (default): normal, switching to battery saver whenever the phone's Power saving is on.
+- **Normal:** keep-alive every 90 seconds; notices a dropped connection quickly.
+- **Battery saver:** keep-alive every 4 minutes, slower reconnect attempts (up to 10 minutes apart), lowest Bluetooth power, and update checks once a day.
+- **Pause home server when iPhone is nearby** (on by default): while the iPhone is connected directly it's with you, so the server link is dropped and picked up again when the iPhone goes out of range.
+
+Direct mode always uses low-power Bluetooth advertising and a slow connection interval once connected. Calls, texts and notifications still arrive instantly in every mode.
+
 ## Direct mode (both phones with you)
 
 1. Install the app (step 4 above, without the server pairing).
