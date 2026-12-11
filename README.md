@@ -125,6 +125,12 @@ The app has four tabs. On the cover screen they sit along the bottom; unfolded, 
 
 **History:** Alerts › History keeps iPhone notifications, searchable, even after you clear them. In **Settings › Notification history**, choose how long to keep them (1 day, 1 week, 30 days, 3 months, 1 year or forever; 30 days to start). History survives app updates, is included in your phone's backup (together with call history and settings, never the server pairing code), and can be **exported** to a JSON file and **imported** back, for example after a reset.
 
+**Quiet hours** (Settings › Notifications): iPhone notifications and texts arrive silently between the times you pick; calls still ring.
+
+**Widget:** long-press the home screen › Widgets › Tandem for an "iPhone at a glance" widget: connection, battery, unread texts and missed calls.
+
+**If something goes wrong:** after a crash, the Calls tab shows a banner with **Share report**; any time, use Settings › Help & diagnostics › **Share diagnostics**. Reports include the app version, phone model, connection status, recent errors and Tandem's own log only.
+
 There's also a Quick Settings tile called **iPhone**: it shows whether the iPhone is connected and turns direct mode on or off.
 
 - **Incoming call:** the Fold rings full-screen. Answer it and the audio comes to the Fold.
