@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumeTick++
+        AppMatch.reset() // apps may have been installed since
         openThread = if (tab == TAB_TEXTS) thread else null
         thread?.let { Hub.mirror.clearThread(it) }
     }

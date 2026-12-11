@@ -41,6 +41,8 @@ class BridgeService : Service() {
         if (Prefs.directMode(this)) Hub.direct.start()
         scope.launch { Hub.client.state.collect { onState(it) } }
         scope.launch { Hub.direct.status.collect { updateStatus(Hub.client.state.value) } }
+        scope.launch { Hub.direct.battery.collect { lastStatus = null; updateStatus(Hub.client.state.value) } }
+        scope.launch { Hub.direct.nowPlaying.collect { showMedia(it) } }
         scope.launch {
             while (true) {
                 Updater.checkIfDue(this@BridgeService)
@@ -102,7 +104,8 @@ class BridgeService : Service() {
     private fun updateStatus(s: BridgeState) {
         if (!inCallFg) {
             val direct = Hub.direct.status.value
-            val text = if (direct == DirectLink.Status.CONNECTED) "Connected directly to your iPhone" else when (s.link) {
+            val battery = Hub.direct.battery.value?.let { " · iPhone $it%" } ?: ""
+            val text = if (direct == DirectLink.Status.CONNECTED) "Connected directly to your iPhone$battery" else when (s.link) {
                 Link.NOT_PAIRED -> if (direct != DirectLink.Status.OFF) "Waiting for your iPhone" else "Not paired with your server"
                 Link.CONNECTING -> "Connecting to home server…"
                 Link.CONNECTED -> when {
@@ -121,6 +124,35 @@ class BridgeService : Service() {
                 nm.cancel(CALL_ID)
             }
         }
+    }
+
+    /** Music playing on the iPhone (direct mode): a media notification with previous / play-pause / next. */
+    private fun showMedia(np: NowPlaying?) {
+        if (np == null || np.title.isBlank()) {
+            nm.cancel(MEDIA_ID)
+            return
+        }
+        fun cmd(c: Int) = PendingIntent.getBroadcast(
+            this, 100 + c,
+            Intent(this, MirrorReceiver::class.java).setAction(Mirror.MEDIA).putExtra(Mirror.EXTRA_COMMAND, c),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val n = NotificationCompat.Builder(this, App.CH_MEDIA)
+            .setSmallIcon(R.drawable.ic_tandem)
+            .setContentTitle(np.title)
+            .setContentText(listOf(np.artist, np.album).filter { it.isNotBlank() }.joinToString(" — "))
+            .setSubText("On your iPhone" + (np.player.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""))
+            .setOngoing(np.playing)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .addAction(R.drawable.ic_prev, "Previous", cmd(Ams.PREVIOUS))
+            .addAction(if (np.playing) R.drawable.ic_pause else R.drawable.ic_play, if (np.playing) "Pause" else "Play", cmd(Ams.TOGGLE))
+            .addAction(R.drawable.ic_next, "Next", cmd(Ams.NEXT))
+            .setStyle(androidx.media.app.NotificationCompat.MediaStyle().setShowActionsInCompactView(0, 1, 2))
+            .setContentIntent(MainActivity.open(this, MainActivity.TAB_ALERTS))
+            .build()
+        nm.notify(MEDIA_ID, n)
     }
 
     private fun goForeground(id: Int, n: Notification, type: Int): Boolean = try {
@@ -207,6 +239,7 @@ class BridgeService : Service() {
         const val STATUS_ID = 1
         const val RING_ID = 2
         const val CALL_ID = 3
+        const val MEDIA_ID = 4
         const val ACTION_RELOAD = "reload"
 
         fun reload(ctx: Context) {

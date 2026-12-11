@@ -29,7 +29,7 @@ class TandemTile : TileService() {
         tile.state = if (Prefs.directMode(this)) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= 29) {
             tile.subtitle = when {
-                direct == DirectLink.Status.CONNECTED -> "Connected"
+                direct == DirectLink.Status.CONNECTED -> Hub.direct.battery.value?.let { "Connected · $it%" } ?: "Connected"
                 server.link == Link.CONNECTED && server.phone != null -> "Via home server"
                 Prefs.directMode(this) -> when (direct) {
                     DirectLink.Status.BLUETOOTH_OFF -> "Bluetooth off"

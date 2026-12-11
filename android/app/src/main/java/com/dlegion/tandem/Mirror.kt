@@ -22,6 +22,7 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
     override fun onNotification(n: IosNotification) {
         if (n.direct && n.isCall && !n.preexisting) CallLog.directRinging(n.uid, n.title)
         if (n.direct && n.category == "missed_call" && !n.preexisting) CallLog.directMissed(n.title)
+        if (!n.isCall) NotificationHistory.record(n)
         if (!shouldShow(n)) return
         post(n, quiet = n.silent || n.preexisting)
     }
@@ -67,12 +68,24 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
             .setOnlyAlertOnce(true)
             .setSilent(quiet)
             .setCategory(categoryFor(n.category))
-            .setContentIntent(MainActivity.open(ctx, MainActivity.TAB_ALERTS))
+            .setContentIntent(openIntent(n))
+        // Show the matching Android app's icon (WhatsApp, Gmail…) when it's installed on the Fold.
+        val target = AppMatch.resolve(ctx, n.app, n.appName)
+        AppMatch.icon(ctx, target)?.let { b.setLargeIcon(it) }
+        AppMatch.label(target)?.let { if (target !is AppMatch.Target.Tab) b.addAction(0, "Open $it", openIntent(n)) }
         if (n.positive.isNotBlank()) b.addAction(0, n.positive, action(n.uid, true, n.direct))
         if (n.negative.isNotBlank()) b.addAction(0, n.negative, action(n.uid, false, n.direct))
         // Swiping it away on the Fold clears it on the iPhone too, when the iPhone offers "Clear".
         if (n.negative.lowercase() in setOf("clear", "dismiss")) b.setDeleteIntent(action(n.uid, false, n.direct))
         nm.notify(TAG_IOS, idFor(n.uid), b.build())
+    }
+
+    /** Tapping opens the same app on the Fold (or the right Tandem tab); otherwise Tandem's Alerts. */
+    private fun openIntent(n: IosNotification): PendingIntent {
+        val t = AppMatch.resolve(ctx, n.app, n.appName)
+        if (t is AppMatch.Target.Tab) return MainActivity.open(ctx, t.tab)
+        val i = AppMatch.intent(ctx, t) ?: return MainActivity.open(ctx, MainActivity.TAB_ALERTS)
+        return PendingIntent.getActivity(ctx, n.app.hashCode(), i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
     /** An iPhone call seen directly over Bluetooth: rings here; Answer/Decline act on the iPhone. */
@@ -182,6 +195,8 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
         const val EXTRA_UID = "uid"
         const val EXTRA_POSITIVE = "positive"
         const val EXTRA_DIRECT = "direct"
+        const val MEDIA = "media"
+        const val EXTRA_COMMAND = "command"
         const val EXTRA_THREAD = "thread"
         const val EXTRA_NUMBER = "number"
         const val KEY_REPLY = "reply"
@@ -202,6 +217,7 @@ class MirrorReceiver : BroadcastReceiver() {
                 if (uid >= 0) Hub.act(uid, intent.getBooleanExtra(Mirror.EXTRA_POSITIVE, false), intent.getBooleanExtra(Mirror.EXTRA_DIRECT, false))
                 ctx.getSystemService(NotificationManager::class.java).cancel(Mirror.TAG_IOS, Mirror.idFor(uid))
             }
+            Mirror.MEDIA -> Hub.direct.media(intent.getIntExtra(Mirror.EXTRA_COMMAND, Ams.TOGGLE))
             Mirror.TEXT_REPLY -> {
                 val thread = intent.getStringExtra(Mirror.EXTRA_THREAD) ?: return
                 val number = intent.getStringExtra(Mirror.EXTRA_NUMBER) ?: return

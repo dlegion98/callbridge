@@ -13,6 +13,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         CallLog.init(this)
+        NotificationHistory.init(this)
         Hub.init(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
@@ -46,6 +47,11 @@ class App : Application() {
             }
         )
         nm.createNotificationChannel(
+            NotificationChannel(CH_MEDIA, "iPhone music controls", NotificationManager.IMPORTANCE_LOW).apply {
+                setShowBadge(false)
+            }
+        )
+        nm.createNotificationChannel(
             NotificationChannel(CH_STATUS_UPDATES, "App updates", NotificationManager.IMPORTANCE_DEFAULT)
         )
         nm.createNotificationChannel(
@@ -63,6 +69,7 @@ class App : Application() {
         const val CH_TEXTS = "texts"
         const val CH_IOS = "ios"
         const val CH_STATUS_UPDATES = "updates"
+        const val CH_MEDIA = "media"
 
         fun startBridge(ctx: Context) {
             try {

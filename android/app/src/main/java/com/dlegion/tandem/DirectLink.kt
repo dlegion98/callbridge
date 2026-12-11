@@ -70,6 +70,13 @@ class DirectLink(private val ctx: Context) {
     val phone: StateFlow<String?> = _phone
     private val _notifications = MutableStateFlow<List<IosNotification>>(emptyList())
     val notifications: StateFlow<List<IosNotification>> = _notifications
+    private val _battery = MutableStateFlow<Int?>(null)
+    /** iPhone battery %, from the standard Bluetooth Battery Service. */
+    val battery: StateFlow<Int?> = _battery
+    private val _nowPlaying = MutableStateFlow<NowPlaying?>(null)
+    /** What's playing on the iPhone, from Apple Media Service. Null if nothing or not supported. */
+    val nowPlaying: StateFlow<NowPlaying?> = _nowPlaying
+    private var media = Ams.State()
 
     @Volatile var listener: BridgeClient.Listener? = null
     val connected get() = _status.value == Status.CONNECTED
@@ -280,6 +287,9 @@ class DirectLink(private val ctx: Context) {
     }
 
     private fun clearAll() {
+        _battery.value = null
+        _nowPlaying.value = null
+        media = Ams.State()
         items.clear()
         flags.clear()
         _notifications.value = emptyList()
@@ -330,6 +340,20 @@ class DirectLink(private val ctx: Context) {
             onPacket(c.uuid, value)
         }
 
+        override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) onPacket(c.uuid, value)
+            pending?.complete(status)
+        }
+
+        @Deprecated("Deprecated in API 33")
+        @Suppress("DEPRECATION")
+        override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
+            if (Build.VERSION.SDK_INT < 33) {
+                if (status == BluetoothGatt.GATT_SUCCESS) c.value?.let { onPacket(c.uuid, it) }
+                pending?.complete(status)
+            }
+        }
+
         @Deprecated("Deprecated in API 33")
         @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
@@ -359,10 +383,12 @@ class DirectLink(private val ctx: Context) {
         }
     }
 
+    private suspend fun writeControl(bytes: ByteArray): Int = write(Ancs.SERVICE, Ancs.CONTROL_POINT, bytes)
+
     @Suppress("DEPRECATION")
-    private suspend fun writeControl(bytes: ByteArray): Int {
+    private suspend fun write(service: UUID, char: UUID, bytes: ByteArray): Int {
         val g = gatt ?: return -1
-        val c = g.getService(Ancs.SERVICE)?.getCharacteristic(Ancs.CONTROL_POINT) ?: return -1
+        val c = g.getService(service)?.getCharacteristic(char) ?: return -1
         return op {
             if (Build.VERSION.SDK_INT >= 33) {
                 g.writeCharacteristic(c, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothGatt.GATT_SUCCESS
@@ -388,6 +414,7 @@ class DirectLink(private val ctx: Context) {
                 _phone.value = (try { g.device.name } catch (_: Exception) { null }) ?: "iPhone"
                 Log.i(tag, "iPhone notifications connected")
                 listener?.onNotificationsReset(emptyList())
+                extras(g)
                 return
             }
             Log.i(tag, "subscribe attempt $attempt failed ($a/$b); waiting for pairing")
@@ -400,9 +427,31 @@ class DirectLink(private val ctx: Context) {
         }
     }
 
-    // ---------------------------------------------------------------- ANCS packets
+    /** Battery level and music controls, when the iPhone offers them. Best effort. */
+    @Suppress("DEPRECATION")
+    private suspend fun extras(g: BluetoothGatt) {
+        g.getService(BATTERY_SERVICE)?.getCharacteristic(BATTERY_LEVEL)?.let { c ->
+            enableNotify(g, c)
+            op { g.readCharacteristic(c) }
+        }
+        val ams = g.getService(Ams.SERVICE) ?: return
+        ams.getCharacteristic(Ams.REMOTE_COMMAND)?.let { enableNotify(g, it) }
+        val eu = ams.getCharacteristic(Ams.ENTITY_UPDATE) ?: return
+        if (enableNotify(g, eu) != 0) return
+        write(Ams.SERVICE, Ams.ENTITY_UPDATE, Ams.subscribePlayer())
+        write(Ams.SERVICE, Ams.ENTITY_UPDATE, Ams.subscribeTrack())
+        Log.i(tag, "iPhone media controls connected")
+    }
+
+    // ---------------------------------------------------------------- packets
     private fun onPacket(uuid: UUID, value: ByteArray) {
         when (uuid) {
+            BATTERY_LEVEL -> if (value.isNotEmpty()) _battery.value = value[0].toInt() and 0xff
+            Ams.ENTITY_UPDATE -> {
+                media = Ams.apply(media, value)
+                _nowPlaying.value = media.toNowPlaying()
+            }
+            Ams.REMOTE_COMMAND -> media = media.copy(commands = value.map { it.toInt() and 0xff }.toSet())
             Ancs.NOTIFICATION_SOURCE -> Ancs.parseSource(value)?.let(::onSource)
             Ancs.DATA_SOURCE -> assembler.feed(value).forEach { r ->
                 when (r) {
@@ -489,9 +538,84 @@ class DirectLink(private val ctx: Context) {
     }
 
     // ---------------------------------------------------------------- commands
+    /** Play/pause, next track etc. on the iPhone. See [Ams] for the command numbers. */
+    fun media(command: Int) {
+        scope.launch { write(Ams.SERVICE, Ams.REMOTE_COMMAND, byteArrayOf(command.toByte())) }
+    }
+
     /** Taps a notification's button on the iPhone (e.g. Answer/Decline, Clear). */
     fun act(uid: Long, positive: Boolean) {
         scope.launch { writeControl(Ancs.performAction(uid, positive)) }
+    }
+}
+
+private val BATTERY_SERVICE: UUID = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
+private val BATTERY_LEVEL: UUID = UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb")
+
+/** What's playing on the iPhone. */
+data class NowPlaying(
+    val player: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val playing: Boolean,
+    val durationSec: Double,
+    val elapsedSec: Double,
+    val at: Long, // when elapsedSec was reported
+)
+
+/** Apple Media Service: now-playing info and remote control. */
+object Ams {
+    val SERVICE: UUID = UUID.fromString("89d3502b-0f36-433a-8ef4-c502ad55f8dc")
+    val REMOTE_COMMAND: UUID = UUID.fromString("9b3c81d8-57b1-4a8a-b8df-0e56f7ca51c2")
+    val ENTITY_UPDATE: UUID = UUID.fromString("2f7cabce-808d-411f-9a0c-bb92ba96c102")
+
+    const val PLAY = 0
+    const val PAUSE = 1
+    const val TOGGLE = 2
+    const val NEXT = 3
+    const val PREVIOUS = 4
+    const val VOLUME_UP = 5
+    const val VOLUME_DOWN = 6
+
+    private const val PLAYER = 0
+    private const val TRACK = 2
+
+    fun subscribePlayer() = byteArrayOf(PLAYER.toByte(), 0, 1) // name, playback info
+    fun subscribeTrack() = byteArrayOf(TRACK.toByte(), 0, 1, 2, 3) // artist, album, title, duration
+
+    data class State(
+        val player: String = "", val title: String = "", val artist: String = "", val album: String = "",
+        val playback: String = "", val duration: String = "", val commands: Set<Int> = emptySet(),
+    ) {
+        fun toNowPlaying(): NowPlaying? {
+            if (title.isBlank() && player.isBlank()) return null
+            // Playback info is "state,rate,elapsed", state 1 = playing.
+            val p = playback.split(',')
+            return NowPlaying(
+                player = player, title = title, artist = artist, album = album,
+                playing = p.getOrNull(0)?.trim() == "1",
+                durationSec = duration.toDoubleOrNull() ?: 0.0,
+                elapsedSec = p.getOrNull(2)?.toDoubleOrNull() ?: 0.0,
+                at = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    /** Entity Update packet: entity, attribute, flags, UTF-8 value. */
+    fun apply(s: State, v: ByteArray): State {
+        if (v.size < 3) return s
+        val entity = v[0].toInt() and 0xff
+        val attr = v[1].toInt() and 0xff
+        val value = String(v, 3, v.size - 3, Charsets.UTF_8)
+        return when (entity) {
+            PLAYER -> when (attr) { 0 -> s.copy(player = value); 1 -> s.copy(playback = value); else -> s }
+            TRACK -> when (attr) {
+                0 -> s.copy(artist = value); 1 -> s.copy(album = value); 2 -> s.copy(title = value); 3 -> s.copy(duration = value)
+                else -> s
+            }
+            else -> s
+        }
     }
 }
 

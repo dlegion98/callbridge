@@ -45,3 +45,29 @@ class AncsTest {
         assertArrayEquals(byteArrayOf(2) + le32(42) + byteArrayOf(1), Ancs.performAction(42, false))
     }
 }
+
+class AmsTest {
+    private fun upd(entity: Int, attr: Int, v: String) = byteArrayOf(entity.toByte(), attr.toByte(), 0) + v.toByteArray()
+
+    @Test fun buildsNowPlaying() {
+        var s = Ams.State()
+        s = Ams.apply(s, upd(0, 0, "Spotify"))
+        s = Ams.apply(s, upd(0, 1, "1,1.0,42.5"))
+        s = Ams.apply(s, upd(2, 0, "Stormzy"))
+        s = Ams.apply(s, upd(2, 2, "Vossi Bop"))
+        s = Ams.apply(s, upd(2, 3, "196.3"))
+        val np = s.toNowPlaying()!!
+        assertEquals("Spotify", np.player)
+        assertEquals("Vossi Bop", np.title)
+        assertEquals("Stormzy", np.artist)
+        assertTrue(np.playing)
+        assertEquals(42.5, np.elapsedSec, 0.01)
+        assertEquals(196.3, np.durationSec, 0.01)
+    }
+
+    @Test fun pausedAndEmpty() {
+        assertEquals(null, Ams.State().toNowPlaying())
+        val np = Ams.apply(Ams.apply(Ams.State(), upd(2, 2, "Song")), upd(0, 1, "0,0.0,10")).toNowPlaying()!!
+        assertTrue(!np.playing)
+    }
+}

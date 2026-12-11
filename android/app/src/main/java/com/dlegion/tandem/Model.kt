@@ -46,6 +46,10 @@ data class IosNotification(
 ) {
     val isCall get() = category == "incoming_call"
 
+    fun toJson(): JSONObject = JSONObject().put("uid", uid).put("app", app).put("app_name", appName)
+        .put("title", title).put("subtitle", subtitle).put("message", message).put("time", time)
+        .put("category", category).put("direct", direct)
+
     companion object {
         fun from(o: JSONObject) = IosNotification(
             uid = o.optLong("uid"),
@@ -60,6 +64,7 @@ data class IosNotification(
             preexisting = o.optBoolean("preexisting"),
             positive = o.optString("positive"),
             negative = o.optString("negative"),
+            direct = o.optBoolean("direct"),
         )
     }
 }

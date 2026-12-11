@@ -62,11 +62,12 @@ fun StatusPill(label: String, health: Health) {
 fun ConnectionSummary(modifier: Modifier = Modifier) {
     val s by Hub.client.state.collectAsStateWithLifecycle()
     val direct by Hub.direct.status.collectAsStateWithLifecycle()
+    val battery by Hub.direct.battery.collectAsStateWithLifecycle()
     val directUp = direct == DirectLink.Status.CONNECTED
     val serverUp = s.link == Link.CONNECTED
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         when {
-            directUp -> StatusPill("iPhone nearby", Health.GOOD)
+            directUp -> StatusPill("iPhone nearby" + (battery?.let { " · $it%" } ?: ""), if ((battery ?: 100) <= 15) Health.WAIT else Health.GOOD)
             serverUp -> StatusPill("Home server", Health.GOOD)
             direct == DirectLink.Status.WAITING || direct == DirectLink.Status.CONNECTING || s.link == Link.CONNECTING ->
                 StatusPill("Looking for iPhone", Health.WAIT)
