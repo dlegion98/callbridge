@@ -39,7 +39,10 @@ class BridgeService : Service() {
         goForeground(STATUS_ID, statusNotification("Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         Hub.client.start()
         scope.launch { Hub.client.state.collect { onState(it) } }
+        scope.launch { RingSync.loop(this@BridgeService) }
     }
+
+    private var wasConnected = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_RELOAD) Hub.client.reload()
@@ -54,6 +57,11 @@ class BridgeService : Service() {
     }
 
     private fun onState(s: BridgeState) {
+        // ----- ring sync catches up whenever the server connection comes back -----
+        val connected = s.link == Link.CONNECTED
+        if (connected && !wasConnected) RingSync.syncNow()
+        wasConnected = connected
+
         // ----- ringing -----
         val ringing = s.calls.firstOrNull { it.isRinging }
         if (ringing != null && ringing.id != ringingId) {

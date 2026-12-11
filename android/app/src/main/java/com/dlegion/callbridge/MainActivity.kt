@@ -145,6 +145,9 @@ class MainActivity : ComponentActivity() {
                 // ---- status ----
                 StatusCard(state)
 
+                // ---- ring sync ----
+                if (paired) RingCard(resumeTick)
+
                 // ---- a call in progress ----
                 state.calls.firstOrNull()?.let { c ->
                     Button(

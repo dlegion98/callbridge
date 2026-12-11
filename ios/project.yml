@@ -1,0 +1,32 @@
+# Tandem for iPhone (ring sync companion).  brew install xcodegen && xcodegen  -> Tandem.xcodeproj
+name: Tandem
+options:
+  bundleIdPrefix: com.dlegion
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  Tandem:
+    type: application
+    platform: iOS
+    sources: [Tandem]
+    info:
+      path: Tandem/Info.plist
+      properties:
+        CFBundleDisplayName: Tandem
+        UILaunchScreen: {}
+        NSCameraUsageDescription: Tandem scans the pairing code shown on your Fold.
+        NSHealthShareUsageDescription: Tandem reads your RingConn data so it can be shared with your Fold.
+        NSHealthUpdateUsageDescription: Tandem saves RingConn data recorded while the ring was paired to your Fold.
+        BGTaskSchedulerPermittedIdentifiers: [com.dlegion.tandem.refresh]
+        UIBackgroundModes: [fetch]
+    entitlements:
+      path: Tandem/Tandem.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        com.apple.developer.healthkit.access: []
+        com.apple.developer.healthkit.background-delivery: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dlegion.tandem
+        SWIFT_VERSION: "5.9"
+        CODE_SIGN_STYLE: Automatic

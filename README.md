@@ -67,6 +67,28 @@ The status card should show **Home server: Connected** and **iPhone: … connect
 - **Outgoing calls:** use the keypad in the app. Tapping a phone number anywhere and choosing **Call via iPhone** also works.
 - **Away from home:** keep Tailscale on and the app connects through the server's Tailscale address automatically.
 
+## Ring sync (RingConn on both phones)
+
+The RingConn ring only pairs to one phone, so CallBridge shares its data between them: heart rate, resting heart rate, SpO2,
+breathing rate, steps, active calories and sleep stages, both ways, between Health Connect on the Fold and Apple Health on the iPhone.
+It's built into the server, so there's nothing extra to install there, and it works even without the Bluetooth dongle.
+
+1. **Fold:** on the home screen, tap **Turn on ring sync** and allow everything.
+2. **iPhone:** install the **Tandem** app from `ios/` (`brew install xcodegen && cd ios && xcodegen`, open `Tandem.xcodeproj`, pick your Team, Run).
+3. On the Fold, tap **Pair iPhone**. On the iPhone, tap **Scan** and point it at the code, then allow Health access.
+
+It then syncs by itself: the Fold every 15 minutes and whenever it reconnects, and the iPhone when RingConn writes new data,
+when you open Tandem, and on a background refresh. Each phone only sends what RingConn wrote on it, so it doesn't matter which
+phone the ring is paired to, and moving it needs no changes.
+
+- **Steps counted twice?** Pick the source order in Health → Steps → Data Sources & Access on the iPhone, and in
+  Health Connect → App priority on the Fold.
+- **Not mirrored:** HRV (the two platforms use different HRV measures) and skin temperature (Apple Health doesn't let apps write it).
+- Data is only as fresh as RingConn's last sync on the phone the ring is paired to.
+
+Protocol: `ring_push` / `ring_pull` messages on the same TLS WebSocket; the iPhone connects as a ring-only client (`"device":"iphone"`)
+that never sees calls. See `server/callbridge/ring.py`. Tests: `cd server && python -m pytest -q tests`.
+
 ## Travelling with both phones
 
 The server can't reach the iPhone when it's in your bag. Set up EE's "forward when unreachable" once, on the iPhone:
@@ -90,6 +112,7 @@ When you travel, switch the iPhone off or put it in Airplane Mode, and EE forwar
 | Part | What it does |
 |---|---|
 | `server/` | Debian container running BlueZ (Bluetooth), oFono (HFP hands-free: the call control) and PulseAudio (the call audio), plus a Python service (`callbridge/`) that exposes it all over a TLS WebSocket on port 8765. |
+| `ios/` | Tandem, the iPhone companion for ring sync (SwiftUI + HealthKit). |
 | `android/` | Kotlin + Jetpack Compose app. It has a foreground service that holds the connection, full-screen call notifications, a call screen, a dialer and two-way 16 kHz voice audio with echo cancellation. |
 
 Security: the server makes its own certificate and a random access token. The pairing code holds both, and the app pins the certificate's fingerprint, so only your Fold can connect and the traffic is encrypted even on your home Wi-Fi.

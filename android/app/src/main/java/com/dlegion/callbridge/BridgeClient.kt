@@ -16,8 +16,14 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
@@ -39,7 +45,11 @@ class BridgeClient(private val ctx: Context) {
 
     private var pairing: Pairing? = null
     private var http: OkHttpClient? = null
-    private var ws: WebSocket? = null
+    @Volatile private var ws: WebSocket? = null
+
+    // Request/reply messages (ring sync) matched by "req" id.
+    private val pending = ConcurrentHashMap<Int, CompletableDeferred<JSONObject>>()
+    private val reqIds = AtomicInteger(1)
     private var hostIndex = 0
     private var backoffMs = 2000L
     private var running = false
@@ -92,6 +102,7 @@ class BridgeClient(private val ctx: Context) {
     }
 
     private fun close() {
+        failPending("Connection to the home server was reset")
         generation++
         ws?.cancel()
         ws = null
@@ -110,7 +121,7 @@ class BridgeClient(private val ctx: Context) {
         Log.i(tag, "connecting to $host")
         ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(JSONObject().put("type", "auth").put("token", p.token).toString())
+                webSocket.send(JSONObject().put("type", "auth").put("token", p.token).put("device", "fold").toString())
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -132,6 +143,7 @@ class BridgeClient(private val ctx: Context) {
     private fun failed(gen: Int, why: String) = main.post {
         if (gen != generation || !running) return@post
         Log.w(tag, "connection lost: $why")
+        failPending("Connection to the home server dropped")
         val wasConnected = _state.value.link == Link.CONNECTED
         _state.update { it.copy(link = Link.CONNECTING, phone = null, calls = emptyList(), error = why) }
         val p = pairing ?: return@post
@@ -144,6 +156,13 @@ class BridgeClient(private val ctx: Context) {
 
     private fun handleText(text: String, host: String) {
         val msg = try { JSONObject(text) } catch (e: Exception) { return }
+        if (msg.has("req") && !msg.isNull("req")) {
+            pending.remove(msg.optInt("req"))?.let { d ->
+                if (msg.optString("type") == "error") d.completeExceptionally(IOException(msg.optString("message")))
+                else d.complete(msg)
+            }
+            return
+        }
         when (msg.optString("type")) {
             "state" -> {
                 val arr = msg.optJSONArray("calls")
@@ -185,6 +204,29 @@ class BridgeClient(private val ctx: Context) {
     }
 
     fun clearError() = _state.update { it.copy(error = null) }
+
+    /** Sends a message and waits for the server's reply with the same "req" id. */
+    suspend fun request(msg: JSONObject, timeoutMs: Long = 30_000): JSONObject {
+        val id = reqIds.getAndIncrement()
+        val reply = CompletableDeferred<JSONObject>()
+        pending[id] = reply
+        try {
+            val socket = ws
+            if (_state.value.link != Link.CONNECTED || socket == null || !socket.send(msg.put("req", id).toString())) {
+                throw IOException("Not connected to the home server")
+            }
+            return withTimeout(timeoutMs) { reply.await() }
+        } catch (e: TimeoutCancellationException) {
+            throw IOException("The home server didn't answer in time")
+        } finally {
+            pending.remove(id)
+        }
+    }
+
+    private fun failPending(why: String) {
+        pending.values.forEach { it.completeExceptionally(IOException(why)) }
+        pending.clear()
+    }
 
     private fun buildClient(fingerprint: String): OkHttpClient {
         val tm = object : X509TrustManager {
