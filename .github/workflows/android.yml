@@ -52,6 +52,22 @@ jobs:
       - name: Rename APK
         run: cp android/app/build/outputs/apk/release/app-release.apk Tandem-0.1.${{ github.run_number }}.apk
 
+      - name: Add APK to the repo
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          cp Tandem-*.apk "$RUNNER_TEMP/Tandem.apk"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --depth=1 origin "$BRANCH"
+          git checkout -B "$BRANCH" "origin/$BRANCH"
+          mkdir -p apk
+          cp "$RUNNER_TEMP/Tandem.apk" apk/Tandem.apk
+          echo "0.1.${{ github.run_number }} built from ${GITHUB_SHA::7}" > apk/VERSION.txt
+          git add apk
+          git commit -m "APK 0.1.${{ github.run_number }} [skip ci]" || exit 0
+          git push origin "$BRANCH"
+
       - uses: actions/upload-artifact@v4
         with:
           name: Tandem-apk
