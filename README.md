@@ -112,7 +112,7 @@ The app has four tabs. On the cover screen they sit along the bottom; unfolded, 
 
 **Direct mode extras:** the iPhone's **battery level** shows in the status bar, the Calls tab and the tile. When music plays on the iPhone, a **Now Playing** card in Alerts and a media notification let you play/pause, skip and change the volume.
 
-**History:** Alerts › History keeps the last 300 iPhone notifications, searchable, even after you clear them.
+**History:** Alerts › History keeps iPhone notifications, searchable, even after you clear them. In **Settings › Notification history**, choose how long to keep them (1 day, 1 week, 30 days, 3 months, 1 year or forever; 30 days to start). History survives app updates, is included in your phone's backup (together with call history and settings, never the server pairing code), and can be **exported** to a JSON file and **imported** back, for example after a reset.
 
 There's also a Quick Settings tile called **iPhone**: it shows whether the iPhone is connected and turns direct mode on or off.
 

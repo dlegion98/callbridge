@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.dlegion.tandem
 
 import android.Manifest
@@ -23,7 +25,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -88,6 +94,9 @@ fun SettingsScreen(resumeTick: Int) {
 
                 SectionTitle("Notifications")
                 NotificationPanel(refresh)
+
+                SectionTitle("Notification history")
+                HistoryPanel()
 
                 SectionTitle("Permissions & battery")
                 PermissionsPanel(refresh)
@@ -273,6 +282,59 @@ private fun NotificationPanel(refresh: () -> Unit) {
             )
         }
     }
+}
+
+@Composable
+private fun HistoryPanel() {
+    val ctx = LocalContext.current
+    val entries by NotificationHistory.entries.collectAsStateWithLifecycle()
+    var days by remember { mutableIntStateOf(NotificationHistory.retentionDays()) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val stamp = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.UK).format(java.util.Date())
+    val exportTo = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        val msg = try { "Saved ${NotificationHistory.export(ctx, uri)} notifications" } catch (e: Exception) { "Export failed: ${e.message}" }
+        Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+    }
+    val importFrom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        val msg = try { "Added ${NotificationHistory.import(ctx, uri)} notifications" } catch (e: Exception) { "Import failed: ${e.message}" }
+        Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+    }
+    val c = MaterialTheme.colorScheme
+    Panel {
+        Text("Keep iPhone notifications for", style = MaterialTheme.typography.bodyLarge)
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            NotificationHistory.RETENTION.forEach { (d, label) ->
+                FilterChip(selected = days == d, onClick = {
+                    days = d
+                    NotificationHistory.setRetention(d)
+                }, label = { Text(label) })
+            }
+        }
+        val oldest = entries.lastOrNull()?.time
+        Text(
+            "${entries.size} saved" + (oldest?.let { " · oldest from ${shortTime(it)}" } ?: "") +
+                ". History is kept when the app updates and is included in your phone's backup.",
+            style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(enabled = entries.isNotEmpty(), onClick = { exportTo.launch("tandem-notifications-$stamp.json") }) { Text("Export") }
+            OutlinedButton(onClick = { importFrom.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) { Text("Import") }
+            Spacer(Modifier.weight(1f))
+            TextButton(enabled = entries.isNotEmpty(), onClick = { confirmClear = true }) { Text("Clear", color = c.bad) }
+        }
+    }
+    if (confirmClear) AlertDialog(
+        onDismissRequest = { confirmClear = false },
+        title = { Text("Clear notification history?") },
+        text = { Text("This deletes all ${entries.size} saved iPhone notifications from this phone. Export them first if you want a copy.") },
+        confirmButton = { TextButton(onClick = { NotificationHistory.clear(); confirmClear = false }) { Text("Clear", color = c.bad) } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+    )
 }
 
 @Composable

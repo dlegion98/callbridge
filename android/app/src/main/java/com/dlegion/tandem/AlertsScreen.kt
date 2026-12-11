@@ -118,7 +118,13 @@ fun AlertsScreen(onOpenSettings: () -> Unit) {
                 ),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             )
-            if (shown.isEmpty()) EmptyState(R.drawable.ic_history, "Nothing here yet", "iPhone notifications you've received are kept here, even after you clear them.")
+            Text(
+                (if (NotificationHistory.retentionDays() == 0) "Kept forever" else "Kept for ${NotificationHistory.retentionLabel()}") +
+                    " · change in Settings",
+                style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
+            )
+            if (shown.isEmpty()) EmptyState(R.drawable.ic_history, "Nothing here yet", "iPhone notifications you've received are kept here, even after you clear them and when the app updates.")
             else LazyColumn(
                 Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally,

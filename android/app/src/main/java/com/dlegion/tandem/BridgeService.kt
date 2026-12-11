@@ -46,6 +46,7 @@ class BridgeService : Service() {
         scope.launch {
             while (true) {
                 Updater.checkIfDue(this@BridgeService)
+                NotificationHistory.pruneNow()
                 kotlinx.coroutines.delay(60 * 60 * 1000L)
             }
         }
