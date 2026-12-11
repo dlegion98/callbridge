@@ -1,0 +1,233 @@
+package com.dlegion.tandem
+
+import android.Manifest
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.provider.ContactsContract
+import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
+import androidx.core.content.ContextCompat
+import java.util.concurrent.ConcurrentHashMap
+
+/** Shows the iPhone's notifications and texts as normal notifications on the Fold. */
+class Mirror(private val ctx: Context) : BridgeClient.Listener {
+    private val nm = ctx.getSystemService(NotificationManager::class.java)
+
+    // ---------------- iPhone notifications ----------------
+    override fun onNotification(n: IosNotification) {
+        if (!shouldShow(n)) return
+        post(n, quiet = n.silent || n.preexisting)
+    }
+
+    override fun onNotificationRemoved(uid: Long) {
+        nm.cancel(TAG_IOS, idFor(uid))
+    }
+
+    override fun onNotificationsReset(all: List<IosNotification>) {
+        val keep = all.filter(::shouldShow).associateBy { idFor(it.uid) }
+        for (sbn in nm.activeNotifications) {
+            if (sbn.tag == TAG_IOS && sbn.id !in keep) nm.cancel(TAG_IOS, sbn.id)
+        }
+        keep.values.forEach { post(it, quiet = true) }
+    }
+
+    private fun shouldShow(n: IosNotification): Boolean {
+        if (!Prefs.mirrorNotifications(ctx)) return false
+        if (n.isCall) return false // the call itself rings on the Fold already
+        if (n.app == IMESSAGE_APP && Hub.client.state.value.messagesUp) return false // shown as a text instead
+        if (n.app in Prefs.mutedApps(ctx)) return false
+        return n.title.isNotBlank() || n.message.isNotBlank()
+    }
+
+    private fun post(n: IosNotification, quiet: Boolean) {
+        val body = listOf(n.subtitle, n.message).filter { it.isNotBlank() }.joinToString("\n")
+        val b = NotificationCompat.Builder(ctx, App.CH_IOS)
+            .setSmallIcon(R.drawable.ic_bell)
+            .setContentTitle(n.title.ifBlank { n.appName })
+            .setContentText(body)
+            .setSubText(n.appName)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setWhen(n.time)
+            .setShowWhen(true)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(quiet)
+            .setCategory(categoryFor(n.category))
+            .setContentIntent(MainActivity.open(ctx, MainActivity.TAB_ALERTS))
+        if (n.positive.isNotBlank()) b.addAction(0, n.positive, action(n.uid, true))
+        if (n.negative.isNotBlank()) b.addAction(0, n.negative, action(n.uid, false))
+        // Swiping it away on the Fold clears it on the iPhone too, when the iPhone offers "Clear".
+        if (n.negative.lowercase() in setOf("clear", "dismiss")) b.setDeleteIntent(action(n.uid, false))
+        nm.notify(TAG_IOS, idFor(n.uid), b.build())
+    }
+
+    private fun action(uid: Long, positive: Boolean): PendingIntent = PendingIntent.getBroadcast(
+        ctx, (uid * 2 + if (positive) 1 else 0).toInt(),
+        Intent(ctx, MirrorReceiver::class.java).setAction(IOS_ACTION)
+            .putExtra(EXTRA_UID, uid).putExtra(EXTRA_POSITIVE, positive),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun categoryFor(c: String) = when (c) {
+        "social" -> NotificationCompat.CATEGORY_SOCIAL
+        "email" -> NotificationCompat.CATEGORY_EMAIL
+        "schedule" -> NotificationCompat.CATEGORY_EVENT
+        "missed_call", "voicemail" -> NotificationCompat.CATEGORY_MISSED_CALL
+        "news" -> NotificationCompat.CATEGORY_RECOMMENDATION
+        else -> NotificationCompat.CATEGORY_STATUS
+    }
+
+    // ---------------- texts ----------------
+    override fun onMessage(m: TextMessage, alert: Boolean) {
+        if (m.incoming && alert && !m.read) showThread(m.thread, quiet = false)
+        else if (!m.incoming && isShowing(m.thread)) showThread(m.thread, quiet = true)
+    }
+
+    private fun isShowing(thread: String) =
+        nm.activeNotifications.any { it.tag == TAG_TEXT && it.id == thread.hashCode() }
+
+    /** Posts (or refreshes) the conversation notification for one thread. */
+    fun showThread(thread: String, quiet: Boolean) {
+        if (MainActivity.openThread == thread) return // already looking at it
+        val all = Hub.client.messages.value.filter { it.thread == thread }.sortedBy { it.time }
+        val firstUnread = all.indexOfFirst { it.incoming && !it.read }
+        if (firstUnread < 0) {
+            nm.cancel(TAG_TEXT, thread.hashCode())
+            return
+        }
+        val shown = all.drop(firstUnread).takeLast(8)
+        val last = shown.last { it.incoming }
+        val sender = Person.Builder().setName(Contacts.name(ctx, last.number) ?: last.name.ifBlank { last.number })
+            .setKey(thread).build()
+        val me = Person.Builder().setName("You").build()
+        val style = NotificationCompat.MessagingStyle(me)
+        shown.forEach { style.addMessage(it.text, it.time, if (it.incoming) sender else null) }
+
+        val reply = NotificationCompat.Action.Builder(
+            0, "Reply",
+            PendingIntent.getBroadcast(
+                ctx, thread.hashCode(),
+                Intent(ctx, MirrorReceiver::class.java).setAction(TEXT_REPLY)
+                    .putExtra(EXTRA_THREAD, thread).putExtra(EXTRA_NUMBER, last.number),
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            ),
+        ).addRemoteInput(RemoteInput.Builder(KEY_REPLY).setLabel("Reply from your iPhone").build())
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .setAllowGeneratedReplies(true)
+            .build()
+        val markRead = NotificationCompat.Action.Builder(
+            0, "Mark as read",
+            PendingIntent.getBroadcast(
+                ctx, thread.hashCode() + 1,
+                Intent(ctx, MirrorReceiver::class.java).setAction(TEXT_READ).putExtra(EXTRA_THREAD, thread),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            ),
+        ).setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ).build()
+
+        val n = NotificationCompat.Builder(ctx, App.CH_TEXTS)
+            .setSmallIcon(R.drawable.ic_bubble)
+            .setStyle(style)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setSilent(quiet)
+            .setOnlyAlertOnce(quiet)
+            .setAutoCancel(true)
+            .setWhen(last.time)
+            .addAction(reply)
+            .addAction(markRead)
+            .setContentIntent(MainActivity.open(ctx, MainActivity.TAB_TEXTS, thread))
+            .build()
+        nm.notify(TAG_TEXT, thread.hashCode(), n)
+    }
+
+    fun clearThread(thread: String) = nm.cancel(TAG_TEXT, thread.hashCode())
+
+    companion object {
+        const val TAG_IOS = "ios"
+        const val TAG_TEXT = "text"
+        const val IMESSAGE_APP = "com.apple.MobileSMS"
+        const val IOS_ACTION = "ios_action"
+        const val TEXT_REPLY = "text_reply"
+        const val TEXT_READ = "text_read"
+        const val EXTRA_UID = "uid"
+        const val EXTRA_POSITIVE = "positive"
+        const val EXTRA_THREAD = "thread"
+        const val EXTRA_NUMBER = "number"
+        const val KEY_REPLY = "reply"
+
+        fun idFor(uid: Long) = (uid and 0x7fffffff).toInt()
+    }
+}
+
+/** Buttons on mirrored notifications: iPhone actions, text replies and mark-as-read. */
+class MirrorReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        when (intent.action) {
+            Mirror.IOS_ACTION -> {
+                val uid = intent.getLongExtra(Mirror.EXTRA_UID, -1)
+                if (uid >= 0) Hub.client.notificationAction(uid, intent.getBooleanExtra(Mirror.EXTRA_POSITIVE, false))
+                ctx.getSystemService(NotificationManager::class.java).cancel(Mirror.TAG_IOS, Mirror.idFor(uid))
+            }
+            Mirror.TEXT_REPLY -> {
+                val thread = intent.getStringExtra(Mirror.EXTRA_THREAD) ?: return
+                val number = intent.getStringExtra(Mirror.EXTRA_NUMBER) ?: return
+                val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(Mirror.KEY_REPLY)?.toString()
+                if (text.isNullOrBlank()) return
+                markThreadRead(thread)
+                Hub.client.sendText(number, text)
+                Hub.mirror.clearThread(thread)
+            }
+            Mirror.TEXT_READ -> {
+                val thread = intent.getStringExtra(Mirror.EXTRA_THREAD) ?: return
+                markThreadRead(thread)
+                Hub.mirror.clearThread(thread)
+            }
+        }
+    }
+
+    private fun markThreadRead(thread: String) {
+        Hub.client.messages.value.filter { it.thread == thread && it.incoming && !it.read }
+            .forEach { Hub.client.markRead(it.id) }
+    }
+}
+
+/** Looks numbers up in the Fold's contacts, with a small cache. */
+object Contacts {
+    private val cache = ConcurrentHashMap<String, String>()
+    private const val NONE = "\u0000"
+
+    fun name(ctx: Context, number: String): String? {
+        if (number.isBlank()) return null
+        cache[number]?.let { return it.takeIf { n -> n != NONE } }
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        val found = try {
+            val uri = ContactsContract.PhoneLookup.CONTENT_FILTER_URI.buildUpon().appendPath(number).build()
+            ctx.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        } catch (_: Exception) {
+            null
+        }
+        cache[number] = found ?: NONE
+        return found
+    }
+}
+
+/** Small settings the app keeps. */
+object Prefs {
+    private fun p(ctx: Context) = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    fun mirrorNotifications(ctx: Context) = p(ctx).getBoolean("mirror", true)
+    fun setMirrorNotifications(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("mirror", on).apply()
+
+    fun mutedApps(ctx: Context): Set<String> = p(ctx).getStringSet("muted", emptySet()) ?: emptySet()
+    fun setMuted(ctx: Context, app: String, muted: Boolean) {
+        val now = mutedApps(ctx).toMutableSet().apply { if (muted) add(app) else remove(app) }
+        p(ctx).edit().putStringSet("muted", now).apply()
+    }
+}

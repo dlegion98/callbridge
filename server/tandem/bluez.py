@@ -11,7 +11,7 @@ from dbus_next.service import ServiceInterface, method
 from . import config
 
 log = logging.getLogger("bluez")
-AGENT_PATH = "/callbridge/agent"
+AGENT_PATH = "/tandem/agent"
 
 
 class Agent(ServiceInterface):
@@ -135,9 +135,19 @@ class Bluetooth:
                         "name": dev.get("Alias", dev.get("Name", Variant("s", "?"))).value,
                         "address": dev["Address"].value,
                         "connected": dev.get("Connected", Variant("b", False)).value,
+                        "uuids": [u.lower() for u in dev.get("UUIDs", Variant("as", [])).value],
                     }
                 )
         return out
+
+    async def message_phone(self) -> str | None:
+        """Address of a connected, paired iPhone that offers Bluetooth messages (MAP)."""
+        from .maps import MAP_MSE_UUID
+
+        for d in await self.paired_devices():
+            if d["connected"] and MAP_MSE_UUID in d["uuids"]:
+                return d["address"]
+        return None
 
     async def run(self) -> None:
         """Watches the pairing window and reconnects to paired phones that dropped off."""

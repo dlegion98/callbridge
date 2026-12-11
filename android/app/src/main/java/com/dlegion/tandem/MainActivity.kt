@@ -1,8 +1,10 @@
-package com.dlegion.callbridge
+package com.dlegion.tandem
 
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -19,6 +21,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,7 +35,12 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -48,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -59,34 +70,91 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 class MainActivity : ComponentActivity() {
     private var number by mutableStateOf("")
     private var resumeTick by mutableIntStateOf(0)
+    private var tab by mutableIntStateOf(TAB_CALLS)
+    private var thread by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        takeNumber(intent)
-        setContent { CallBridgeTheme { Home() } }
+        takeIntent(intent)
+        setContent { TandemTheme { Root() } }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        takeNumber(intent)
+        takeIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
         resumeTick++
+        openThread = if (tab == TAB_TEXTS) thread else null
+        thread?.let { Hub.mirror.clearThread(it) }
     }
 
-    private fun takeNumber(intent: Intent?) {
-        val data = intent?.data ?: return
-        if (data.scheme == "tel") number = Uri.decode(data.schemeSpecificPart).filter { it.isDigit() || it in "+*#" }
+    override fun onPause() {
+        openThread = null
+        super.onPause()
+    }
+
+    private fun takeIntent(intent: Intent?) {
+        intent ?: return
+        if (intent.hasExtra(EXTRA_TAB)) {
+            tab = intent.getIntExtra(EXTRA_TAB, TAB_CALLS)
+            thread = intent.getStringExtra(EXTRA_THREAD)
+        }
+        val data = intent.data ?: return
+        if (data.scheme == "tel") {
+            tab = TAB_CALLS
+            number = Uri.decode(data.schemeSpecificPart).filter { it.isDigit() || it in "+*#" }
+        }
+    }
+
+    @Composable
+    private fun Root() {
+        val state by Hub.client.state.collectAsStateWithLifecycle()
+        val messages by Hub.client.messages.collectAsStateWithLifecycle()
+        val paired = state.link != Link.NOT_PAIRED || Pairing.load(this) != null
+        val unread = messages.count { it.incoming && !it.read }
+        val shown = if (paired) tab else TAB_CALLS
+
+        Surface(Modifier.fillMaxSize(), color = Color(0xFF0E1215)) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                Box(Modifier.weight(1f)) {
+                    when (shown) {
+                        TAB_TEXTS -> TextsScreen(thread) { thread = it }
+                        TAB_ALERTS -> AlertsScreen()
+                        else -> Home()
+                    }
+                }
+                if (paired) NavigationBar(containerColor = Color(0xFF151A1F)) {
+                    NavTab("Calls", R.drawable.ic_call, shown == TAB_CALLS, 0) { tab = TAB_CALLS }
+                    NavTab("Texts", R.drawable.ic_bubble, shown == TAB_TEXTS, unread) { tab = TAB_TEXTS }
+                    NavTab("Alerts", R.drawable.ic_bell, shown == TAB_ALERTS, 0) { tab = TAB_ALERTS }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun RowScope.NavTab(label: String, icon: Int, selected: Boolean, badge: Int, onClick: () -> Unit) {
+        NavigationBarItem(
+            selected = selected,
+            onClick = onClick,
+            icon = {
+                BadgedBox(badge = { if (badge > 0) Badge { Text(if (badge > 99) "99+" else "$badge") } }) {
+                    Icon(painterResource(icon), contentDescription = label, modifier = Modifier.size(22.dp))
+                }
+            },
+            label = { Text(label) },
+        )
     }
 
     private fun granted(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
 
     private fun savePairing(code: String): Boolean {
         if (Pairing.parse(code) == null) {
-            Toast.makeText(this, "That isn't a valid CallBridge pairing code", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "That isn't a valid Tandem pairing code", Toast.LENGTH_LONG).show()
             return false
         }
         Pairing.save(this, code)
@@ -136,11 +204,11 @@ class MainActivity : ComponentActivity() {
 
         Surface(Modifier.fillMaxSize(), color = Color(0xFF0E1215)) {
             Column(
-                Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("CallBridge", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Text("Tandem", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
 
                 // ---- status ----
                 StatusCard(state)
@@ -178,7 +246,7 @@ class MainActivity : ComponentActivity() {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("Pair with your home server", fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Open the CallBridge container's logs on ZimaOS (or run callbridge-pair in it), then scan the QR code or paste the code.",
+                                "Open the Tandem container's logs on ZimaOS (or run tandem-pair in it), then scan the QR code or paste the code.",
                                 fontSize = 14.sp,
                             )
                             Button(onClick = {
@@ -244,11 +312,40 @@ class MainActivity : ComponentActivity() {
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2026)), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row { Text("Home server: ", color = Color(0xFFB0B8BF)); Text(serverText, color = serverColor) }
-                Row { Text("iPhone: ", color = Color(0xFFB0B8BF)); Text(phoneText, color = phoneColor) }
+                Row { Text("iPhone calls: ", color = Color(0xFFB0B8BF)); Text(phoneText, color = phoneColor) }
+                if (s.link == Link.CONNECTED) {
+                    Row {
+                        Text("Texts: ", color = Color(0xFFB0B8BF))
+                        Text(if (s.messagesUp) "Connected" else "Not connected", color = if (s.messagesUp) Green else Color(0xFF8A939B))
+                    }
+                    Row {
+                        Text("Notifications: ", color = Color(0xFFB0B8BF))
+                        Text(if (s.notificationsUp) "Connected" else "Not connected", color = if (s.notificationsUp) Green else Color(0xFF8A939B))
+                    }
+                }
                 s.error?.let {
                     Text(it, color = Color(0xFFFF8A80), fontSize = 13.sp)
                 }
             }
         }
+    }
+
+    companion object {
+        const val TAB_CALLS = 0
+        const val TAB_TEXTS = 1
+        const val TAB_ALERTS = 2
+        const val EXTRA_TAB = "tab"
+        const val EXTRA_THREAD = "thread"
+
+        /** The conversation on screen right now, so its notification isn't shown on top of it. */
+        @Volatile var openThread: String? = null
+
+        fun open(ctx: Context, tab: Int, thread: String? = null): PendingIntent = PendingIntent.getActivity(
+            ctx, (thread ?: "tab$tab").hashCode(),
+            Intent(ctx, MainActivity::class.java)
+                .putExtra(EXTRA_TAB, tab).putExtra(EXTRA_THREAD, thread)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
     }
 }

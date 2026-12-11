@@ -1,4 +1,4 @@
-package com.dlegion.callbridge
+package com.dlegion.tandem
 
 import android.app.Application
 import android.app.NotificationChannel
@@ -16,7 +16,7 @@ class App : Application() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CH_STATUS, "Connection", NotificationManager.IMPORTANCE_MIN).apply {
-                description = "Shows that CallBridge is listening for iPhone calls"
+                description = "Shows that Tandem is connected to your home server"
                 setShowBadge(false)
             }
         )
@@ -39,6 +39,16 @@ class App : Application() {
                 setSound(null, null)
             }
         )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_TEXTS, "iPhone texts", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Texts and iMessages that arrive on your iPhone"
+            }
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_IOS, "iPhone notifications", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Notifications from apps on your iPhone"
+            }
+        )
         if (Pairing.load(this) != null) startBridge(this)
     }
 
@@ -46,6 +56,8 @@ class App : Application() {
         const val CH_STATUS = "status"
         const val CH_RING = "ring_v1"
         const val CH_CALL = "call"
+        const val CH_TEXTS = "texts"
+        const val CH_IOS = "ios"
 
         fun startBridge(ctx: Context) {
             try {
@@ -63,9 +75,13 @@ object Hub {
         private set
     lateinit var audio: CallAudio
         private set
+    lateinit var mirror: Mirror
+        private set
 
     fun init(ctx: Context) {
         client = BridgeClient(ctx.applicationContext)
         audio = CallAudio(ctx.applicationContext, client)
+        mirror = Mirror(ctx.applicationContext)
+        client.listener = mirror
     }
 }

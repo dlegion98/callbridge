@@ -1,4 +1,4 @@
-package com.dlegion.callbridge
+package com.dlegion.tandem
 
 import android.app.NotificationManager
 import android.content.BroadcastReceiver

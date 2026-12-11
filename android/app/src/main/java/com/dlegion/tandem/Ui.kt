@@ -1,4 +1,4 @@
-package com.dlegion.callbridge
+package com.dlegion.tandem
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -26,7 +26,7 @@ val Green = Color(0xFF1DB954)
 val Red = Color(0xFFE5484D)
 
 @Composable
-fun CallBridgeTheme(content: @Composable () -> Unit) {
+fun TandemTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(primary = Color(0xFF3DDC97), secondary = Color(0xFF8AB4F8)),
         content = content,

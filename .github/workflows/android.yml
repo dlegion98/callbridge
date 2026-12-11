@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     paths: ["android/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**", ".github/workflows/android.yml"]
   workflow_dispatch:
 
 permissions:
@@ -45,17 +47,18 @@ jobs:
         run: gradle -p android assembleRelease --no-daemon
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/release/app-release.apk CallBridge-0.1.${{ github.run_number }}.apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk Tandem-0.1.${{ github.run_number }}.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: CallBridge-apk
-          path: CallBridge-*.apk
+          name: Tandem-apk
+          path: Tandem-*.apk
 
       - name: Publish release
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-v0.1.${{ github.run_number }}
-          name: CallBridge for Android 0.1.${{ github.run_number }}
-          files: CallBridge-*.apk
+          name: Tandem for Android 0.1.${{ github.run_number }}
+          files: Tandem-*.apk
           make_latest: true

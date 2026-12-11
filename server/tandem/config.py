@@ -17,9 +17,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-DATA = Path(os.environ.get("CALLBRIDGE_DATA", "/data"))
-PORT = int(os.environ.get("CALLBRIDGE_PORT", "8765"))
-RUN_DIR = Path(os.environ.get("CALLBRIDGE_RUN", "/run/callbridge"))
+DATA = Path(os.environ.get("TANDEM_DATA", "/data"))
+PORT = int(os.environ.get("TANDEM_PORT", "8765"))
+RUN_DIR = Path(os.environ.get("TANDEM_RUN", "/run/tandem"))
 PAIR_FLAG = RUN_DIR / "pair-until"
 
 CERT = DATA / "cert.pem"
@@ -35,7 +35,7 @@ def ensure_identity() -> None:
     if CERT.exists() and KEY.exists():
         return
     key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "callbridge")])
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "tandem")])
     now = dt.datetime.now(dt.timezone.utc)
     cert = (
         x509.CertificateBuilder()
@@ -45,7 +45,7 @@ def ensure_identity() -> None:
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - dt.timedelta(days=1))
         .not_valid_after(now + dt.timedelta(days=365 * 20))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName("callbridge")]), critical=False)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("tandem")]), critical=False)
         .sign(key, hashes.SHA256())
     )
     KEY.write_bytes(
@@ -101,7 +101,7 @@ def _tailscale_ips() -> list[str]:
 
 
 def hosts() -> list[str]:
-    env = os.environ.get("CALLBRIDGE_HOSTS", "").strip()
+    env = os.environ.get("TANDEM_HOSTS", "").strip()
     if env:
         return [h.strip() for h in env.split(",") if h.strip()]
     found = []
@@ -117,12 +117,12 @@ def hosts() -> list[str]:
 def pairing_code() -> str:
     payload = {"v": 1, "hosts": hosts(), "port": PORT, "token": token(), "fp": fingerprint()}
     raw = json.dumps(payload, separators=(",", ":")).encode()
-    return "callbridge:" + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    return "tandem:" + base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
 def print_pairing() -> None:
     code = pairing_code()
-    print("\n=== CallBridge pairing code (paste into the app on your Fold) ===")
+    print("\n=== Tandem pairing code (paste into the app on your Fold) ===")
     print(code)
     try:
         import qrcode
@@ -132,5 +132,5 @@ def print_pairing() -> None:
         qr.print_ascii(invert=True)
     except Exception:
         pass
-    print("Hosts in code:", ", ".join(hosts()) or "none found - set CALLBRIDGE_HOSTS")
+    print("Hosts in code:", ", ".join(hosts()) or "none found - set TANDEM_HOSTS")
     print("================================================================\n", flush=True)

@@ -1,12 +1,24 @@
 """WebSocket (TLS) server the Fold app connects to. Text frames are JSON, binary frames are audio.
 
 Server -> app:
-  {"type":"state","phone":"Dayo's iPhone"|null,"calls":[{"id","number","name","state","here"}]}
+  {"type":"state","phone":"Dayo's iPhone"|null,"calls":[{"id","number","name","state","here"}],
+   "notifications":bool,"messages":bool}              (are those links to the iPhone up)
+  {"type":"notifs","items":[notif...]}              full list, after connecting or a reconnect
+  {"type":"notif", uid, app, app_name, title, subtitle, message, time, category, silent,
+   important, preexisting, positive, negative}       added or changed (positive/negative are button labels)
+  {"type":"notif_removed","uid":n}
+  {"type":"messages","items":[msg...]}              recent texts, newest first
+  {"type":"message", id, incoming, number, name, text, time, read, alert}
+  {"type":"message_removed","id":"local:..."}       a Fold-sent text, now replaced by the iPhone's copy
+  {"type":"sent","id","ref"}  {"type":"send_failed","ref","message"}
   {"type":"error","message":"..."}
 App -> server:
   {"type":"auth","token":"..."}           (first message, required)
   {"type":"answer","id":"..."}  {"type":"hangup","id":"..."}  {"type":"dial","number":"..."}
   {"type":"dtmf","digits":"1"}  {"type":"take","id":"..."}    {"type":"give","id":"..."}
+  {"type":"notif_action","uid":n,"positive":true}
+  {"type":"send_text","to":"+44...","text":"..."}  {"type":"read","id":"inbox:message123"}
+  {"type":"refresh_messages"}
 Binary both ways: 16 kHz mono s16le, 20 ms (640 byte) frames, only during a call the app owns.
 """
 from __future__ import annotations
@@ -20,7 +32,9 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
 from . import config
+from .ancs import Notifications
 from .audio import AudioBridge
+from .maps import Messages
 from .ofono import Telephony
 
 log = logging.getLogger("server")
@@ -28,7 +42,9 @@ ACTIVE = {"active"}
 
 
 class Bridge:
-    def __init__(self):
+    def __init__(self, notifications: Notifications | None = None, messages: Messages | None = None):
+        self.notifications = notifications
+        self.messages = messages
         self.tel = Telephony(self._changed)
         self.audio = AudioBridge()
         self.clients: set[ServerConnection] = set()
@@ -78,10 +94,25 @@ class Bridge:
 
         await self.broadcast(self.state_message())
 
+    def on_event(self, kind: str, payload: dict) -> None:
+        """Events from the notification and message links, forwarded to every connected app."""
+        if kind == "notif_reset":
+            msg = {"type": "notifs", "items": self.notifications.snapshot()}
+        elif kind == "messages_state":
+            self._changed()
+            return
+        else:
+            msg = dict(payload, type=kind)
+        if kind in ("notif_reset",):
+            self._changed()
+        asyncio.get_event_loop().create_task(self.broadcast(msg))
+
     def state_message(self) -> dict:
         return {
             "type": "state",
             "phone": self.tel.phone_name(),
+            "notifications": bool(self.notifications and self.notifications.connected),
+            "messages": bool(self.messages and self.messages.connected),
             "calls": [
                 {
                     "id": cid,
@@ -152,6 +183,10 @@ class Bridge:
             if owner is not None and owner not in self.clients:
                 self.owner[cid] = ws
         await self._send(ws, self.state_message())
+        if self.notifications:
+            await self._send(ws, {"type": "notifs", "items": self.notifications.snapshot()})
+        if self.messages:
+            await self._send(ws, {"type": "messages", "items": self.messages.snapshot()})
         self._changed()
         try:
             async for message in ws:
@@ -194,6 +229,33 @@ class Bridge:
             self.released.discard(cid)
         elif t == "give":
             self.owner.pop(cid, None)
+        elif t == "notif_action":
+            if not self.notifications:
+                raise RuntimeError("Notifications aren't set up")
+            await self.notifications.act(int(msg["uid"]), bool(msg.get("positive")))
+            return
+        elif t == "send_text":
+            if not self.messages:
+                raise RuntimeError("Texts aren't set up")
+            # Sending can take a few seconds; don't hold up this connection (it may carry call audio).
+            async def send() -> None:
+                try:
+                    m = await self.messages.send(str(msg.get("to", "")), str(msg.get("text", ""))[:2000])
+                    await self._send(ws, {"type": "sent", "id": m["id"], "ref": msg.get("ref")})
+                except Exception as e:
+                    log.warning("send text failed: %s", e)
+                    await self._send(ws, {"type": "send_failed", "ref": msg.get("ref"), "message": str(e)})
+
+            asyncio.create_task(send())
+            return
+        elif t == "read":
+            if self.messages:
+                await self.messages.mark_read(str(msg.get("id", "")))
+            return
+        elif t == "refresh_messages":
+            if self.messages:
+                self.messages._kick.set()
+            return
         elif t == "ping":
             await self._send(ws, {"type": "pong"})
         self._changed()
@@ -208,7 +270,7 @@ class Bridge:
             ssl=config.ssl_context(),
             ping_interval=25,
             ping_timeout=20,
-            max_size=1 << 16,
+            max_size=1 << 18,
         ):
             log.info("Listening on port %d", config.PORT)
             await asyncio.Future()

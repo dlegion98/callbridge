@@ -1,4 +1,4 @@
-package com.dlegion.callbridge
+package com.dlegion.tandem
 
 import android.app.NotificationManager
 import android.content.Intent
@@ -46,7 +46,7 @@ class CallActivity : ComponentActivity() {
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         handle(intent)
-        setContent { CallBridgeTheme { CallScreen() } }
+        setContent { TandemTheme { CallScreen() } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -77,7 +77,7 @@ class CallActivity : ComponentActivity() {
         if (on && proximity == null) {
             val pm = getSystemService(PowerManager::class.java)
             if (pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
-                proximity = pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "callbridge:proximity")
+                proximity = pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "tandem:proximity")
                     .apply { acquire(4 * 60 * 60 * 1000L) }
             }
         } else if (!on) {
@@ -181,7 +181,7 @@ class CallActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_ID = "call_id"
-        const val ACTION_ANSWER = "com.dlegion.callbridge.ANSWER"
+        const val ACTION_ANSWER = "com.dlegion.tandem.ANSWER"
 
         fun formatDuration(ms: Long): String {
             val s = (ms / 1000).coerceAtLeast(0)

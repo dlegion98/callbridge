@@ -1,4 +1,4 @@
-package com.dlegion.callbridge
+package com.dlegion.tandem
 
 import android.content.Context
 import android.net.ConnectivityManager
@@ -34,6 +34,22 @@ class BridgeClient(private val ctx: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val _state = MutableStateFlow(BridgeState())
     val state: StateFlow<BridgeState> = _state
+    private val _notifications = MutableStateFlow<List<IosNotification>>(emptyList())
+    /** Notifications currently on the iPhone, newest first. */
+    val notifications: StateFlow<List<IosNotification>> = _notifications
+    private val _messages = MutableStateFlow<List<TextMessage>>(emptyList())
+    /** Recent texts, newest first. */
+    val messages: StateFlow<List<TextMessage>> = _messages
+
+    /** Gets told about iPhone notifications and texts so they can be shown as Android notifications. */
+    interface Listener {
+        fun onNotification(n: IosNotification)
+        fun onNotificationRemoved(uid: Long)
+        fun onNotificationsReset(all: List<IosNotification>)
+        fun onMessage(m: TextMessage, alert: Boolean)
+    }
+
+    @Volatile var listener: Listener? = null
 
     @Volatile var onAudio: ((ByteArray) -> Unit)? = null
 
@@ -133,7 +149,7 @@ class BridgeClient(private val ctx: Context) {
         if (gen != generation || !running) return@post
         Log.w(tag, "connection lost: $why")
         val wasConnected = _state.value.link == Link.CONNECTED
-        _state.update { it.copy(link = Link.CONNECTING, phone = null, calls = emptyList(), error = why) }
+        _state.update { it.copy(link = Link.CONNECTING, phone = null, calls = emptyList(), notificationsUp = false, messagesUp = false, error = why) }
         val p = pairing ?: return@post
         hostIndex++
         val delay = if (!wasConnected && hostIndex % p.hosts.size != 0) 0L else backoffMs.also {
@@ -163,9 +179,57 @@ class BridgeClient(private val ctx: Context) {
                     host = host,
                     phone = if (msg.isNull("phone")) null else msg.optString("phone"),
                     calls = calls,
+                    notificationsUp = msg.optBoolean("notifications"),
+                    messagesUp = msg.optBoolean("messages"),
                 )
             }
             "error" -> _state.update { it.copy(error = msg.optString("message")) }
+
+            // ----- iPhone notifications -----
+            "notifs" -> {
+                val arr = msg.optJSONArray("items")
+                val all = (0 until (arr?.length() ?: 0)).map { IosNotification.from(arr!!.getJSONObject(it)) }
+                    .filter { it.title.isNotEmpty() || it.message.isNotEmpty() || it.appName.isNotEmpty() }
+                    .sortedByDescending { it.time }
+                _notifications.value = all
+                listener?.onNotificationsReset(all)
+            }
+            "notif" -> {
+                val n = IosNotification.from(msg)
+                _notifications.update { list -> (listOf(n) + list.filter { it.uid != n.uid }).sortedByDescending { it.time } }
+                listener?.onNotification(n)
+            }
+            "notif_removed" -> {
+                val uid = msg.optLong("uid")
+                _notifications.update { list -> list.filter { it.uid != uid } }
+                listener?.onNotificationRemoved(uid)
+            }
+
+            // ----- texts -----
+            "messages" -> {
+                val arr = msg.optJSONArray("items")
+                val fromServer = (0 until (arr?.length() ?: 0)).map { TextMessage.from(arr!!.getJSONObject(it)) }
+                val pending = _messages.value.filter { it.pending || it.failed }
+                _messages.value = (fromServer + pending).sortedByDescending { it.time }
+            }
+            "message" -> {
+                val m = TextMessage.from(msg)
+                _messages.update { list -> (listOf(m) + list.filter { it.id != m.id }).sortedByDescending { it.time } }
+                listener?.onMessage(m, msg.optBoolean("alert"))
+            }
+            "message_removed" -> {
+                val id = msg.optString("id")
+                _messages.update { list -> list.filter { it.id != id } }
+            }
+            "sent" -> {
+                val ref = msg.optString("ref")
+                _messages.update { list -> list.filter { it.id != "pending:$ref" } }
+            }
+            "send_failed" -> {
+                val ref = msg.optString("ref")
+                _messages.update { list -> list.map { if (it.id == "pending:$ref") it.copy(pending = false, failed = true) else it } }
+                _state.update { it.copy(error = "Text not sent: ${msg.optString("message")}") }
+            }
         }
     }
 
@@ -180,6 +244,28 @@ class BridgeClient(private val ctx: Context) {
     fun dtmf(digit: String) = send(JSONObject().put("type", "dtmf").put("digits", digit))
     fun take(id: String) = send(JSONObject().put("type", "take").put("id", id))
     fun give(id: String) = send(JSONObject().put("type", "give").put("id", id))
+    fun notificationAction(uid: Long, positive: Boolean) =
+        send(JSONObject().put("type", "notif_action").put("uid", uid).put("positive", positive))
+
+    /** Sends a text from the iPhone. Shows up straight away as "sending…". Returns false if offline. */
+    fun sendText(to: String, text: String): Boolean {
+        val ref = System.nanoTime().toString()
+        val ok = ws?.send(JSONObject().put("type", "send_text").put("to", to).put("text", text).put("ref", ref).toString()) == true
+        val m = TextMessage(
+            id = "pending:$ref", incoming = false, number = to, name = "", text = text,
+            time = System.currentTimeMillis(), read = true, pending = ok, failed = !ok,
+        )
+        _messages.update { list -> listOf(m) + list }
+        return ok
+    }
+
+    fun markRead(id: String) {
+        _messages.update { list -> list.map { if (it.id == id) it.copy(read = true) else it } }
+        send(JSONObject().put("type", "read").put("id", id))
+    }
+
+    fun refreshMessages() = send(JSONObject().put("type", "refresh_messages"))
+
     fun sendAudio(frame: ByteArray) {
         ws?.send(frame.toByteString())
     }

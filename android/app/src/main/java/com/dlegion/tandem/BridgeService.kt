@@ -1,4 +1,4 @@
-package com.dlegion.callbridge
+package com.dlegion.tandem
 
 import android.Manifest
 import android.app.Notification
@@ -91,7 +91,15 @@ class BridgeService : Service() {
             val text = when (s.link) {
                 Link.NOT_PAIRED -> "Not paired with your server"
                 Link.CONNECTING -> "Connecting to home server…"
-                Link.CONNECTED -> s.phone?.let { "Ready – $it connected" } ?: "Server connected – iPhone not in range"
+                Link.CONNECTED -> when {
+                    s.phone != null || s.messagesUp || s.notificationsUp ->
+                        "Ready – " + listOfNotNull(
+                            "calls".takeIf { s.phone != null },
+                            "texts".takeIf { s.messagesUp },
+                            "notifications".takeIf { s.notificationsUp },
+                        ).joinToString(", ")
+                    else -> "Server connected – iPhone not in range"
+                }
             }
             if (text != lastStatus) {
                 lastStatus = text
@@ -136,7 +144,7 @@ class BridgeService : Service() {
 
     private fun statusNotification(text: String) = NotificationCompat.Builder(this, App.CH_STATUS)
         .setSmallIcon(R.drawable.ic_call)
-        .setContentTitle("CallBridge")
+        .setContentTitle("Tandem")
         .setContentText(text)
         .setOngoing(true)
         .setContentIntent(openApp())
@@ -194,16 +202,7 @@ class BridgeService : Service() {
 
         /** Contact name for the caller if it's in the Fold's contacts, else what the iPhone sent. */
         fun displayName(ctx: Context, c: CallInfo): String {
-            if (c.number.isNotBlank() &&
-                ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
-            ) {
-                try {
-                    val uri = ContactsContract.PhoneLookup.CONTENT_FILTER_URI.buildUpon()
-                        .appendPath(c.number).build()
-                    ctx.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)
-                        ?.use { if (it.moveToFirst()) return it.getString(0) }
-                } catch (_: Exception) {}
-            }
+            Contacts.name(ctx, c.number)?.let { return it }
             return c.name.ifBlank { c.number.ifBlank { "Unknown caller" } }
         }
     }

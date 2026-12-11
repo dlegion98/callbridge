@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.dlegion.callbridge"
+    namespace = "com.dlegion.tandem"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.dlegion.callbridge"
+        applicationId = "com.dlegion.tandem"
         minSdk = 29
         targetSdk = 35
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
