@@ -118,9 +118,10 @@ ways, between Health Connect on the Fold and Apple Health on the iPhone. It goes
 nothing extra (and works for this even without the Bluetooth dongle).
 
 1. **Fold:** Settings › **Ring sync** › **Turn on ring sync**, and allow everything.
-2. **iPhone:** in SideStore, go to **Sources › +** and add
-   `https://github.com/dlegion98/callbridge/releases/download/tandem-ios/sidestore-source.json`, then install **Tandem**
-   from it. GitHub builds it and SideStore signs it, so no Xcode is needed. Updates show up in SideStore.
+2. **iPhone:** install **Tandem** from **TestFlight**. GitHub signs it with your Apple Developer account and uploads every
+   build (`.github/workflows/testflight.yml`; it needs the four secrets listed at the top of that file, and an app record for
+   `com.dlegion.tandem` in App Store Connect). SideStore installs don't work for this, because SideStore can't add HealthKit when
+   it re-signs, so Apple Health access fails with "Missing com.apple.developer.healthkit entitlement".
 3. On the Fold tap **Pair iPhone**; in Tandem on the iPhone tap **Scan**, point it at the code and allow Health access.
 
 From then on it runs by itself. The Fold syncs every 15 minutes (hourly in battery saver) over its own short connection,
@@ -131,7 +132,6 @@ doesn't matter which phone the ring is paired to.
 - **Steps counted twice?** Pick the source order in Health › Steps › Data Sources & Access on the iPhone, and in
   Health Connect › App priority on the Fold.
 - **Not shared:** HRV (the two platforms use different HRV measures) and skin temperature (Apple Health doesn't let apps write it).
-- **Free Apple ID:** Tandem uses one of SideStore's 3 app slots and is refreshed every 7 days like your other apps.
 
 Protocol: a ring-only WebSocket connection (`{"type":"auth","token":...,"ring":"fold"|"iphone"}`) with `ring_push` /
 `ring_pull`; see `server/tandem/ring.py`. Tests: `cd server && python -m pytest -q tests/test_ring.py`.

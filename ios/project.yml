@@ -16,6 +16,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
+        # Only standard HTTPS/TLS is used, which is exempt; skips the export-compliance question in TestFlight.
+        ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: Tandem scans the pairing code shown on your Fold.
         NSLocalNetworkUsageDescription: Tandem connects to your home server to share your RingConn data with your Fold.
         NSHealthShareUsageDescription: Tandem reads your RingConn data so it can be shared with your Fold.

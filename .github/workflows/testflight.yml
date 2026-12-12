@@ -1,0 +1,84 @@
+name: iPhone app to TestFlight
+
+# Signs Tandem with your Apple Developer account and uploads it to TestFlight, so HealthKit works
+# (SideStore can't add HealthKit when it re-signs). Runs once these repository secrets exist:
+#   APPLE_TEAM_ID   your 10-character Team ID (developer.apple.com > Account > Membership details)
+#   ASC_KEY_ID      App Store Connect API key ID          } App Store Connect > Users and Access >
+#   ASC_ISSUER_ID   App Store Connect API issuer ID       } Integrations > App Store Connect API
+#   ASC_KEY_P8      contents of the AuthKey_XXXX.p8 file  } (key role: Admin, so it can manage signing)
+on:
+  push:
+    branches: [main, tandem]
+    paths: ["ios/**", ".github/workflows/testflight.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    runs-on: macos-15
+    env:
+      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      VERSION: 1.0.${{ github.run_number }}
+      BUILD: ${{ github.run_number }}
+    steps:
+      - name: Check secrets
+        id: secrets
+        run: |
+          if [ -z "$TEAM_ID" ] || [ -z "$KEY_ID" ] || [ -z "$ISSUER_ID" ]; then
+            echo "TestFlight secrets not set yet; skipping (see the top of this workflow)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.ready == 'true'
+
+      - name: Generate Xcode project
+        if: steps.secrets.outputs.ready == 'true'
+        run: brew install xcodegen && cd ios && xcodegen
+
+      - name: API key
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p ~/private_keys
+          printf '%s\n' "$KEY_P8" > ~/private_keys/AuthKey_$KEY_ID.p8
+          echo "KEY_PATH=$HOME/private_keys/AuthKey_$KEY_ID.p8" >> "$GITHUB_ENV"
+
+      - name: Archive (signed with your team; Xcode sets up the certificate, App ID and HealthKit)
+        if: steps.secrets.outputs.ready == 'true'
+        run: |
+          cd ios
+          xcodebuild archive -project Tandem.xcodeproj -scheme Tandem -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/Tandem.xcarchive -quiet \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" \
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD"
+
+      - name: Upload to TestFlight
+        if: steps.secrets.outputs.ready == 'true'
+        run: |
+          cd ios
+          cat > ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive -archivePath build/Tandem.xcarchive -exportOptionsPlist ExportOptions.plist \
+            -exportPath build/export -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID"
+          echo "Uploaded Tandem $VERSION ($BUILD). It appears in TestFlight after Apple finishes processing (usually 5-15 minutes)."
