@@ -70,15 +70,17 @@ object AppMatch {
         "com.tailscale.ipn.ios" to "com.tailscale.ipn",
     )
 
-    private val cache = ConcurrentHashMap<String, Target?>()
+    /** A lookup result, so "no matching app" can be cached too (ConcurrentHashMap can't hold null). */
+    private class Match(val target: Target?)
+    private val cache = ConcurrentHashMap<String, Match>()
     private val icons = ConcurrentHashMap<String, Bitmap>()
     private var labels: Map<String, String>? = null // lower-case app label -> package
 
     fun resolve(ctx: Context, app: String, appName: String): Target? {
         if (app.isBlank()) return null
-        if (cache.containsKey(app)) return cache[app]
+        cache[app]?.let { return it.target }
         val t = find(ctx, app, appName)
-        cache[app] = t
+        cache[app] = Match(t)
         return t
     }
 
