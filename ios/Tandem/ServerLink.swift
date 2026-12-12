@@ -28,10 +28,11 @@ struct Pairing: Codable, Equatable {
 }
 
 enum LinkError: LocalizedError {
-    case unreachable, server(String), protocolError
+    case unreachable, unreachableAt([String]), server(String), protocolError
     var errorDescription: String? {
         switch self {
         case .unreachable: "Can't reach your home server (on Wi-Fi or Tailscale)"
+        case .unreachableAt(let why): "Can't reach your home server: " + why.joined(separator: "; ")
         case .server(let m): m
         case .protocolError: "Unexpected reply from the home server"
         }
@@ -62,7 +63,10 @@ final class ServerLink: NSObject, URLSessionDelegate {
         return try await body(link)
     }
 
+    private var certMismatch = false
+
     private func open() async throws {
+        var why: [String] = []
         for host in pairing.hosts {
             let h = host.contains(":") ? "[\(host)]" : host
             guard let url = URL(string: "wss://\(h):\(pairing.port)/") else { continue }
@@ -78,9 +82,29 @@ final class ServerLink: NSObject, URLSessionDelegate {
                 return
             } catch {
                 t.cancel(with: .goingAway, reason: nil)
+                why.append("\(host) " + Self.describe(error, certMismatch: certMismatch, task: t))
+                certMismatch = false
             }
         }
-        throw LinkError.unreachable
+        throw why.isEmpty ? LinkError.unreachable : LinkError.unreachableAt(why)
+    }
+
+    /// Short, readable reason a connection attempt failed.
+    private static func describe(_ error: Error, certMismatch: Bool, task: URLSessionWebSocketTask) -> String {
+        if certMismatch { return "certificate doesn't match the pairing code (pair again)" }
+        if task.closeCode.rawValue == 4003 { return "pairing code rejected (pair again)" }
+        if let e = error as? URLError {
+            switch e.code {
+            case .timedOut: return "timed out"
+            case .cannotConnectToHost: return "refused (is the server running?)"
+            case .notConnectedToInternet: return "no network (Local Network access off?)"
+            case .cannotFindHost, .dnsLookupFailed: return "address not found"
+            case .secureConnectionFailed, .serverCertificateUntrusted: return "secure connection failed"
+            default: return "error \(e.code.rawValue)"
+            }
+        }
+        if case LinkError.unreachable = error { return "timed out" }
+        return (error as NSError).localizedDescription
     }
 
     func close() {
@@ -136,6 +160,7 @@ final class ServerLink: NSObject, URLSessionDelegate {
         if fp == pairing.fp {
             completionHandler(.useCredential, URLCredential(trust: trust))
         } else {
+            certMismatch = true
             completionHandler(.cancelAuthenticationChallenge, nil)
         }
     }

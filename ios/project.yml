@@ -17,6 +17,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         NSCameraUsageDescription: Tandem scans the pairing code shown on your Fold.
+        NSLocalNetworkUsageDescription: Tandem connects to your home server to share your RingConn data with your Fold.
         NSHealthShareUsageDescription: Tandem reads your RingConn data so it can be shared with your Fold.
         NSHealthUpdateUsageDescription: Tandem saves RingConn data recorded while the ring was paired to your Fold.
         BGTaskSchedulerPermittedIdentifiers: [com.dlegion.tandem.refresh]
