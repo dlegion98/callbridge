@@ -3,6 +3,37 @@ import HealthKit
 
 /// Ring sync, iPhone side: sends what RingConn wrote to Apple Health, saves what the Fold sent.
 /// Saved samples carry Tandem as their source, so they're never sent back.
+/// What one sync did. Kept for the status card and the history list.
+struct SyncReport: Codable, Identifiable {
+    var id = UUID()
+    var date = Date()
+    var route: String?
+    var sent: [String: Int] = [:]
+    var received: [String: Int] = [:]
+    var ringHere = false
+    var error: String?
+
+    var ok: Bool { error == nil }
+    var sentTotal: Int { sent.values.reduce(0, +) }
+    var receivedTotal: Int { received.values.reduce(0, +) }
+
+    /// One line, e.g. "Sent 412, received 0 via home Wi-Fi".
+    var summary: String {
+        if let error { return error }
+        var s = "Sent \(sentTotal), received \(receivedTotal)"
+        if let route { s += " via \(route)" }
+        return s
+    }
+
+    static let names = ["heart_rate": "Heart rate", "resting_heart_rate": "Resting heart rate", "spo2": "Blood oxygen",
+                        "respiratory_rate": "Breathing rate", "steps": "Steps", "active_energy": "Active calories",
+                        "sleep_stage": "Sleep stages", "hrv_sdnn": "HRV", "hrv_rmssd": "HRV"]
+}
+
+extension Notification.Name {
+    static let ringSyncFinished = Notification.Name("ringSyncFinished")
+}
+
 actor RingSync {
     static let shared = RingSync()
     let store = HKHealthStore()
@@ -36,10 +67,20 @@ actor RingSync {
         get { UserDefaults.standard.integer(forKey: "cursor") }
         set { UserDefaults.standard.set(newValue, forKey: "cursor") }
     }
-    private static var exportedOnce: Bool {
-        get { UserDefaults.standard.bool(forKey: "exported") }
-        set { UserDefaults.standard.set(newValue, forKey: "exported") }
+
+    /// Forget everything tied to the old server (cursor, HealthKit anchors, history), e.g. when pairing again.
+    static func resetState() {
+        let d = UserDefaults.standard
+        for k in d.dictionaryRepresentation().keys where k.hasPrefix("anchor.") { d.removeObject(forKey: k) }
+        for k in ["cursor", "history", "status"] { d.removeObject(forKey: k) }
     }
+
+    /// Whether Tandem may save to Apple Health (iOS never reveals whether reading was allowed).
+    nonisolated func canWriteHealth() -> Bool {
+        store.authorizationStatus(for: HKQuantityType(.heartRate)) == .sharingAuthorized
+    }
+
+    func summary() async -> RingSummary { await RingSummary.load(store) }
 
     func requestAuthorization() async throws {
         try await store.requestAuthorization(toShare: Self.shareTypes, read: Self.readTypes)
@@ -55,24 +96,35 @@ actor RingSync {
         }
     }
 
+    /// Last 30 syncs, newest first.
+    static var history: [SyncReport] {
+        get { (UserDefaults.standard.data(forKey: "history")).flatMap { try? JSONDecoder().decode([SyncReport].self, from: $0) } ?? [] }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(Array(newValue.prefix(30))), forKey: "history") }
+    }
+
+    var isRunning: Bool { running }
+
     @discardableResult
-    func sync() async -> String {
-        guard !running, let pairing = Pairing.saved else { return Self.lastStatus }
+    func sync() async -> SyncReport? {
+        guard !running, let pairing = Pairing.saved else { return nil }
         running = true
         defer { running = false }
-        let time = Date().formatted(date: .omitted, time: .shortened)
-        let status: String
+        var report = SyncReport()
         do {
-            status = try await ServerLink.with(pairing) { link in
+            try await ServerLink.with(pairing) { link in
+                report.route = routeName(link.host)
                 let (sent, ringHere) = try await self.export(link)
-                let got = try await self.importRecords(link)
-                return "\(time) — sent \(sent), received \(got)" + (ringHere ? "" : " (ring isn't paired to this phone)")
+                report.sent = sent
+                report.ringHere = ringHere
+                report.received = try await self.importRecords(link)
             }
         } catch {
-            status = "\(time) — \(error.localizedDescription)"
+            report.error = error.localizedDescription
         }
-        Self.lastStatus = status
-        return status
+        Self.lastStatus = "\(report.date.formatted(date: .omitted, time: .shortened)) — \(report.summary)"
+        Self.history = [report] + Self.history
+        await MainActor.run { NotificationCenter.default.post(name: .ringSyncFinished, object: nil) }
+        return report
     }
 
     // MARK: send (RingConn samples on this phone -> server)
@@ -88,40 +140,58 @@ actor RingSync {
         return found
     }
 
-    private func export(_ link: ServerLink) async throws -> (Int, Bool) {
+    /// Sends only what RingConn added or changed since the last successful sync, using HealthKit anchors
+    /// (the first sync sends the last 30 days). Returns counts per type and whether RingConn writes here.
+    private func export(_ link: ServerLink) async throws -> ([String: Int], Bool) {
         let sources = try await ringConnSources()
-        guard !sources.isEmpty else { return (0, false) }
-        let from = Date().addingTimeInterval(-(Self.exportedOnce ? 3 : 30) * 86_400)
+        guard !sources.isEmpty else { return ([:], false) }
         let pred = NSCompoundPredicate(andPredicateWithSubpredicates: [
-            HKQuery.predicateForSamples(withStart: from, end: nil),
+            HKQuery.predicateForSamples(withStart: Date().addingTimeInterval(-30 * 86_400), end: nil),
             HKQuery.predicateForObjects(from: sources),
         ])
         var out: [[String: Any]] = []
+        var newAnchors: [String: HKQueryAnchor] = [:]
 
         for q in Self.quantities {
-            let samples = try await HKSampleQueryDescriptor(
-                predicates: [.quantitySample(type: HKQuantityType(q.id), predicate: pred)], sortDescriptors: []
+            let res = try await HKAnchoredObjectQueryDescriptor(
+                predicates: [.quantitySample(type: HKQuantityType(q.id), predicate: pred)],
+                anchor: Self.anchor(q.wire)
             ).result(for: store)
-            for s in samples {
+            for s in res.addedSamples {
                 var v = s.quantity.doubleValue(for: q.unit)
                 if q.wire == "spo2" { v *= 100 }
                 out.append(["uid": s.uuid.uuidString, "type": q.wire,
                             "start_ms": s.startDate.ms, "end_ms": s.endDate.ms, "value": v])
             }
+            newAnchors[q.wire] = res.newAnchor
         }
-        let sleep = try await HKSampleQueryDescriptor(
-            predicates: [.categorySample(type: Self.sleepType, predicate: pred)], sortDescriptors: []
+        let sleep = try await HKAnchoredObjectQueryDescriptor(
+            predicates: [.categorySample(type: Self.sleepType, predicate: pred)], anchor: Self.anchor("sleep_stage")
         ).result(for: store)
-        for s in sleep {
+        for s in sleep.addedSamples {
             out.append(["uid": s.uuid.uuidString, "type": "sleep_stage", "start_ms": s.startDate.ms,
                         "end_ms": s.endDate.ms, "stage": Self.stageName(s.value), "session": Self.nightKey(s.endDate)])
         }
+        newAnchors["sleep_stage"] = sleep.newAnchor
 
         for chunk in out.chunked(300) {
             _ = try await link.request(["type": "ring_push", "records": chunk])
         }
-        Self.exportedOnce = true
-        return (out.count, true)
+        // Only move the anchors once the server has everything, so a failed sync is retried in full.
+        for (k, a) in newAnchors { Self.setAnchor(k, a) }
+        var counts: [String: Int] = [:]
+        for r in out { counts[r["type"] as! String, default: 0] += 1 }
+        return (counts, true)
+    }
+
+    private static func anchor(_ key: String) -> HKQueryAnchor? {
+        UserDefaults.standard.data(forKey: "anchor." + key)
+            .flatMap { try? NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: $0) }
+    }
+
+    private static func setAnchor(_ key: String, _ a: HKQueryAnchor) {
+        UserDefaults.standard.set(try? NSKeyedArchiver.archivedData(withRootObject: a, requiringSecureCoding: true),
+                                  forKey: "anchor." + key)
     }
 
     /// One night's stages share a key: anything ending before noon belongs to the previous evening.
@@ -155,19 +225,19 @@ actor RingSync {
 
     // MARK: receive (the Fold's RingConn records -> Apple Health)
 
-    private func importRecords(_ link: ServerLink) async throws -> Int {
-        var total = 0
+    private func importRecords(_ link: ServerLink) async throws -> [String: Int] {
+        var counts: [String: Int] = [:]
         while true {
             let page = try await link.request(["type": "ring_pull", "since": Self.cursor])
             guard let recs = page["records"] as? [[String: Any]], let cursor = page["cursor"] as? Int else {
                 throw LinkError.protocolError
             }
             try await save(recs)
-            total += recs.count
+            for r in recs { if let t = r["type"] as? String { counts[t, default: 0] += 1 } }
             Self.cursor = cursor                       // committed per page, so a dropped connection resumes
             if page["more"] as? Bool != true { break }
         }
-        return total
+        return counts
     }
 
     private func save(_ recs: [[String: Any]]) async throws {

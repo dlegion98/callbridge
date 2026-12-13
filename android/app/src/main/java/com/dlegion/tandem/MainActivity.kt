@@ -61,12 +61,14 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         resumeTick++
         AppMatch.reset() // apps may have been installed since
+        RingSync.setForeground(true) // ring sync now, then every minute while open
         openThread = if (tab == TAB_TEXTS) thread else null
         thread?.let { Hub.mirror.clearThread(it) }
     }
 
     override fun onPause() {
         openThread = null
+        RingSync.setForeground(false)
         super.onPause()
     }
 
