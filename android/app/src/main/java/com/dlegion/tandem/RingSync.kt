@@ -225,7 +225,7 @@ object RingSync {
             val types = EXPORT_TYPES.filter { HealthPermission.getReadPermission(it) in granted }.toSet()
             if (types.isEmpty()) return emptyMap()
             val origin = setOf(DataOrigin(ringPkg))
-            val key = "changes:$ringPkg:" + types.map { it.simpleName }.sorted().joinToString(",").hashCode()
+            val key = "changes:$ringPkg:" + types.map { it.simpleName.orEmpty() }.sorted().joinToString(",").hashCode()
             val records = mutableListOf<Record>()
             var next: String? = null
             prefs.getString(key, null)?.let { saved ->
