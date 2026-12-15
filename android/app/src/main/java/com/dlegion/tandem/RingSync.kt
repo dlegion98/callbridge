@@ -14,6 +14,8 @@ import androidx.health.connect.client.request.ChangesTokenRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.units.Energy
+import androidx.health.connect.client.units.Length
+import androidx.health.connect.client.units.Temperature
 import androidx.health.connect.client.units.Percentage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -46,7 +48,10 @@ object RingSync {
         HeartRateRecord::class, RestingHeartRateRecord::class, HeartRateVariabilityRmssdRecord::class,
         OxygenSaturationRecord::class, RespiratoryRateRecord::class, StepsRecord::class,
         ActiveCaloriesBurnedRecord::class, SleepSessionRecord::class,
+        DistanceRecord::class, BodyTemperatureRecord::class, ExerciseSessionRecord::class,
     )
+    /** The original types; the extra ones (distance, temperature, workouts) are optional. */
+    private val CORE_TYPES = READ_TYPES - setOf(DistanceRecord::class, BodyTemperatureRecord::class, ExerciseSessionRecord::class)
     // HRV isn't saved: Health Connect only has RMSSD and the iPhone sends SDNN, a different measure.
     private val WRITE_TYPES = READ_TYPES - HeartRateVariabilityRmssdRecord::class
     private val EXPORT_TYPES = READ_TYPES
@@ -55,6 +60,9 @@ object RingSync {
         READ_TYPES.map { HealthPermission.getReadPermission(it) }.toSet() +
             WRITE_TYPES.map { HealthPermission.getWritePermission(it) } +
             HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
+    private val CORE_PERMISSIONS: Set<String> =
+        CORE_TYPES.map { HealthPermission.getReadPermission(it) }.toSet() +
+            (CORE_TYPES - HeartRateVariabilityRmssdRecord::class).map { HealthPermission.getWritePermission(it) }
 
     private val RING = Device(type = Device.TYPE_RING)
     private const val CHUNK = 300   // records per message, well under the server's frame limit
@@ -72,7 +80,11 @@ object RingSync {
     fun available(ctx: Context) = HealthConnectClient.getSdkStatus(ctx) == HealthConnectClient.SDK_AVAILABLE
 
     suspend fun hasPermissions(ctx: Context): Boolean = available(ctx) &&
-        HealthConnectClient.getOrCreate(ctx).permissionController.getGrantedPermissions()
+        HealthConnectClient.getOrCreate(ctx).permissionController.getGrantedPermissions().containsAll(CORE_PERMISSIONS)
+
+    /** True when ring sync is on but newer data types (distance, temperature, workouts) haven't been allowed yet. */
+    suspend fun missingExtras(ctx: Context): Boolean = available(ctx) &&
+        !HealthConnectClient.getOrCreate(ctx).permissionController.getGrantedPermissions()
             .containsAll(PERMISSIONS - HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND)
 
     fun syncNow() { trigger.trySend(Unit) }
@@ -132,12 +144,18 @@ object RingSync {
     ) {
         val asleep: Duration get() = deep + light + rem + other
     }
+    data class Workout(val activity: String, val start: Instant, val end: Instant)
     data class Summary(
         val heartRate: Reading? = null, val restingHeartRate: Reading? = null, val spo2: Reading? = null,
         val hrv: Reading? = null, val stepsToday: Long? = null, val lastNight: Night? = null,
+        val distanceToday: Double? = null, val bodyTemperature: Reading? = null,
+        /** Up to 7 recent nights, newest first. */
+        val nights: List<Night> = emptyList(),
+        /** Workouts in the last 7 days, newest first. */
+        val workouts: List<Workout> = emptyList(),
     ) {
         val isEmpty get() = heartRate == null && restingHeartRate == null && spo2 == null && hrv == null &&
-            stepsToday == null && lastNight == null
+            stepsToday == null && lastNight == null && distanceToday == null && bodyTemperature == null
     }
 
     /** Latest ring readings in Health Connect: RingConn's own, plus what Tandem saved from the iPhone. */
@@ -161,29 +179,47 @@ object RingSync {
             hc.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL),
                 TimeRangeFilter.between(dayStart, Instant.now()), origins))[StepsRecord.COUNT_TOTAL]
         }.getOrNull()
-        val night = newest(SleepSessionRecord::class, TimeRangeFilter.after(Instant.now().minus(Duration.ofHours(30))))
-            ?.takeIf { it.endTime.isAfter(Instant.now().minus(Duration.ofHours(24))) }
-            ?.let { s ->
-                fun total(vararg types: Int) = s.stages.filter { it.stage in types }
-                    .fold(Duration.ZERO) { acc, st -> acc + Duration.between(st.startTime, st.endTime) }
-                Night(
-                    start = s.startTime, end = s.endTime,
-                    deep = total(SleepSessionRecord.STAGE_TYPE_DEEP),
-                    light = total(SleepSessionRecord.STAGE_TYPE_LIGHT),
-                    rem = total(SleepSessionRecord.STAGE_TYPE_REM),
-                    other = if (s.stages.isEmpty()) Duration.between(s.startTime, s.endTime)
-                            else total(SleepSessionRecord.STAGE_TYPE_SLEEPING, SleepSessionRecord.STAGE_TYPE_UNKNOWN),
-                    awake = total(SleepSessionRecord.STAGE_TYPE_AWAKE, SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED,
-                        SleepSessionRecord.STAGE_TYPE_OUT_OF_BED),
-                )
-            }
+        val nights = runCatching {
+            hc.readRecords(ReadRecordsRequest(recordType = SleepSessionRecord::class,
+                timeRangeFilter = TimeRangeFilter.after(Instant.now().minus(Duration.ofDays(8))),
+                dataOriginFilter = origins, ascendingOrder = false, pageSize = 20)).records
+        }.getOrDefault(emptyList()).map { s ->
+            fun total(vararg types: Int) = s.stages.filter { it.stage in types }
+                .fold(Duration.ZERO) { acc, st -> acc + Duration.between(st.startTime, st.endTime) }
+            Night(
+                start = s.startTime, end = s.endTime,
+                deep = total(SleepSessionRecord.STAGE_TYPE_DEEP),
+                light = total(SleepSessionRecord.STAGE_TYPE_LIGHT),
+                rem = total(SleepSessionRecord.STAGE_TYPE_REM),
+                other = if (s.stages.isEmpty()) Duration.between(s.startTime, s.endTime)
+                        else total(SleepSessionRecord.STAGE_TYPE_SLEEPING, SleepSessionRecord.STAGE_TYPE_UNKNOWN),
+                awake = total(SleepSessionRecord.STAGE_TYPE_AWAKE, SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED,
+                    SleepSessionRecord.STAGE_TYPE_OUT_OF_BED),
+            )
+        }.filter { it.asleep > Duration.ZERO }.sortedByDescending { it.end }.take(7)
+        val night = nights.firstOrNull()?.takeIf { it.end.isAfter(Instant.now().minus(Duration.ofHours(24))) }
+        val distance = runCatching {
+            hc.aggregate(AggregateRequest(setOf(DistanceRecord.DISTANCE_TOTAL),
+                TimeRangeFilter.between(dayStart, Instant.now()), origins))[DistanceRecord.DISTANCE_TOTAL]?.inMeters
+        }.getOrNull()
+        val temp = newest(BodyTemperatureRecord::class)
+        val workouts = runCatching {
+            hc.readRecords(ReadRecordsRequest(recordType = ExerciseSessionRecord::class,
+                timeRangeFilter = TimeRangeFilter.after(Instant.now().minus(Duration.ofDays(7))),
+                dataOriginFilter = origins, ascendingOrder = false, pageSize = 20)).records
+                .map { Workout(activityName(it.exerciseType), it.startTime, it.endTime) }
+        }.getOrDefault(emptyList())
         Summary(
             heartRate = hr?.let { Reading(it.beatsPerMinute.toDouble(), it.time) },
             restingHeartRate = rhr?.let { Reading(it.beatsPerMinute.toDouble(), it.time) },
             spo2 = ox?.let { Reading(it.percentage.value, it.time) },
             hrv = hrv?.let { Reading(it.heartRateVariabilityMillis, it.time) },
             stepsToday = steps,
-            lastNight = night?.takeIf { it.asleep > Duration.ZERO },
+            lastNight = night,
+            distanceToday = distance,
+            bodyTemperature = temp?.let { Reading(it.temperature.inCelsius, it.time) },
+            nights = nights,
+            workouts = workouts,
         )
     }
 
@@ -268,6 +304,13 @@ object RingSync {
                     .put("start_ms", st.startTime.toEpochMilli()).put("end_ms", st.endTime.toEpochMilli())
                     .put("stage", hcToStage(st.stage)).put("session", r.metadata.id)
             }
+            is DistanceRecord -> listOf(span(r.metadata.id, "distance", r.startTime, r.endTime, r.distance.inMeters))
+            is BodyTemperatureRecord -> listOf(point(r.metadata.id, "body_temperature", r.time, r.temperature.inCelsius))
+            is ExerciseSessionRecord -> listOf(
+                JSONObject().put("uid", r.metadata.id).put("type", "workout")
+                    .put("start_ms", r.startTime.toEpochMilli()).put("end_ms", r.endTime.toEpochMilli())
+                    .put("stage", activityName(r.exerciseType))
+            )
             else -> emptyList()
         }
 
@@ -324,6 +367,20 @@ object RingSync {
                         out += ActiveCaloriesBurnedRecord(startTime = inst(start), startZoneOffset = null, endTime = inst(end),
                             endZoneOffset = null, energy = Energy.kilocalories(v), metadata = meta(uid))
                     }
+                    "distance" -> if (v != null && end > start) {
+                        out += DistanceRecord(startTime = inst(start), startZoneOffset = null, endTime = inst(end),
+                            endZoneOffset = null, distance = Length.meters(v), metadata = meta(uid))
+                    }
+                    "body_temperature" -> if (v != null) {
+                        out += BodyTemperatureRecord(time = inst(start), zoneOffset = null, temperature = Temperature.celsius(v),
+                            measurementLocation = BodyTemperatureMeasurementLocation.MEASUREMENT_LOCATION_FINGER, metadata = meta(uid))
+                    }
+                    "workout" -> if (end > start) {
+                        val activity = r.optString("stage", "other")
+                        out += ExerciseSessionRecord(startTime = inst(start), startZoneOffset = null, endTime = inst(end),
+                            endZoneOffset = null, metadata = meta(uid), exerciseType = exerciseType(activity),
+                            title = activity.replaceFirstChar { it.uppercase() })
+                    }
                     "sleep_stage" -> r.optString("session").takeIf { it.isNotEmpty() }?.let { s ->
                         sleepCache.put(s, r); sleepTouched += s
                     }
@@ -365,6 +422,36 @@ object RingSync {
         }
 
         private val sleepCache by lazy { SleepCache(File(ctx.filesDir, "ring_sleep.json")) }
+    }
+
+    fun activityName(t: Int) = when (t) {
+        ExerciseSessionRecord.EXERCISE_TYPE_WALKING -> "walking"
+        ExerciseSessionRecord.EXERCISE_TYPE_RUNNING, ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL -> "running"
+        ExerciseSessionRecord.EXERCISE_TYPE_BIKING, ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY -> "cycling"
+        ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_POOL, ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_OPEN_WATER -> "swimming"
+        ExerciseSessionRecord.EXERCISE_TYPE_HIKING -> "hiking"
+        ExerciseSessionRecord.EXERCISE_TYPE_YOGA -> "yoga"
+        ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING, ExerciseSessionRecord.EXERCISE_TYPE_WEIGHTLIFTING -> "strength"
+        ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING -> "hiit"
+        ExerciseSessionRecord.EXERCISE_TYPE_ELLIPTICAL -> "elliptical"
+        ExerciseSessionRecord.EXERCISE_TYPE_ROWING_MACHINE, ExerciseSessionRecord.EXERCISE_TYPE_ROWING -> "rowing"
+        ExerciseSessionRecord.EXERCISE_TYPE_DANCING -> "dance"
+        else -> "other"
+    }
+
+    private fun exerciseType(a: String) = when (a) {
+        "walking" -> ExerciseSessionRecord.EXERCISE_TYPE_WALKING
+        "running" -> ExerciseSessionRecord.EXERCISE_TYPE_RUNNING
+        "cycling" -> ExerciseSessionRecord.EXERCISE_TYPE_BIKING
+        "swimming" -> ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_POOL
+        "hiking" -> ExerciseSessionRecord.EXERCISE_TYPE_HIKING
+        "yoga" -> ExerciseSessionRecord.EXERCISE_TYPE_YOGA
+        "strength" -> ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING
+        "hiit" -> ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING
+        "elliptical" -> ExerciseSessionRecord.EXERCISE_TYPE_ELLIPTICAL
+        "rowing" -> ExerciseSessionRecord.EXERCISE_TYPE_ROWING_MACHINE
+        "dance" -> ExerciseSessionRecord.EXERCISE_TYPE_DANCING
+        else -> ExerciseSessionRecord.EXERCISE_TYPE_OTHER_WORKOUT
     }
 
     private fun hcToStage(s: Int) = when (s) {

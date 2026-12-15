@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -60,13 +62,19 @@ fun RingPanel(resumeTick: Int) {
     var summary by remember { mutableStateOf<RingSync.Summary?>(null) }
     var showQr by remember { mutableStateOf(false) }
     var showAll by remember { mutableStateOf(false) }
+    var missingExtras by remember { mutableStateOf(false) }
     val last = history.firstOrNull()
 
-    LaunchedEffect(resumeTick) { enabled = RingSync.hasPermissions(ctx) }
+    LaunchedEffect(resumeTick) {
+        enabled = RingSync.hasPermissions(ctx)
+        missingExtras = RingSync.missingExtras(ctx)
+    }
     // Refresh today's numbers on open and after every sync.
     LaunchedEffect(resumeTick, last?.time, enabled) { if (enabled == true) summary = RingSync.summary(ctx) }
     val ask = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) {
-        enabled = it.containsAll(RingSync.PERMISSIONS - HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND)
+        enabled = it.containsAll(RingSync.PERMISSIONS - HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND) ||
+            enabled == true
+        missingExtras = !it.containsAll(RingSync.PERMISSIONS - HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND)
         if (enabled == true) { App.startBridge(ctx); RingSync.syncNow() }
     }
 
@@ -85,6 +93,12 @@ fun RingPanel(resumeTick: Int) {
             }
             enabled == true -> {
                 StatusLine(last, syncing)
+                staleWarning(summary)?.let { Text(it, color = c.warn, style = MaterialTheme.typography.bodySmall) }
+                if (missingExtras) {
+                    Text("New: distance, temperature and workouts can sync too.", style = MaterialTheme.typography.bodySmall,
+                        color = c.onSurfaceVariant)
+                    Button(onClick = { ask.launch(RingSync.PERMISSIONS) }) { Text("Allow new data types") }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { RingSync.syncNow() }, enabled = !syncing) { Text(if (syncing) "Syncing…" else "Sync now") }
                     OutlinedButton(onClick = { showQr = true }) { Text("Pair iPhone") }
@@ -103,8 +117,20 @@ fun RingPanel(resumeTick: Int) {
                 s.spo2?.let { Metric("Blood oxygen", "${it.value.roundToInt()}%", it.time) }
                 s.hrv?.let { Metric("HRV", "${it.value.toInt()} ms", it.time) }
                 s.stepsToday?.let { Metric("Steps today", "%,d".format(it), null) }
+                s.distanceToday?.let { Metric("Distance today", if (it >= 1000) "%.2f km".format(it / 1000) else "${it.roundToInt()} m", null) }
+                s.bodyTemperature?.let { Metric("Temperature", "%.1f °C".format(it.value), it.time) }
             }
             s.lastNight?.let { n -> Panel { SleepCard(n) } }
+            if (s.nights.size > 1) Panel { NightsCard(s.nights) }
+            if (s.workouts.isNotEmpty()) Panel {
+                Text("Workouts this week", style = MaterialTheme.typography.bodyLarge, color = c.onSurface)
+                val df = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+                s.workouts.forEach { w ->
+                    Metric(w.activity.replaceFirstChar { it.uppercase() },
+                        hm(Duration.between(w.start, w.end)), null)
+                    Text(df.format(Date(w.start.toEpochMilli())), style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant)
+                }
+            }
         }
         if (last != null && last.ok && last.sentTotal + last.receivedTotal > 0) Panel {
             Text("Last sync", style = MaterialTheme.typography.bodyLarge, color = c.onSurface)
@@ -126,6 +152,38 @@ fun RingPanel(resumeTick: Int) {
         }
     }
     if (showQr) PairIphoneDialog(ctx) { showQr = false }
+}
+
+/** Warns when the newest ring reading is old: RingConn hasn't synced with the ring lately. */
+private fun staleWarning(s: RingSync.Summary?): String? {
+    val newest = s?.heartRate?.time ?: return null
+    if (Duration.between(newest, Instant.now()) < Duration.ofHours(6)) return null
+    return "Newest ring data is from ${ago(newest.toEpochMilli())}. Open RingConn on the phone the ring is paired to, " +
+        "so it copies the ring's data into Health; Tandem picks it up within a minute."
+}
+
+@Composable
+private fun NightsCard(nights: List<RingSync.Night>) {
+    val c = MaterialTheme.colorScheme
+    val longest = nights.maxOf { it.asleep.seconds }.coerceAtLeast(1)
+    val day = java.text.SimpleDateFormat("EEE d", java.util.Locale.getDefault())
+    Text("Last 7 nights", style = MaterialTheme.typography.bodyLarge, color = c.onSurface)
+    nights.forEach { n ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(day.format(Date(n.end.toEpochMilli())), Modifier.width(56.dp), style = MaterialTheme.typography.bodySmall, color = c.onSurface)
+            Box(Modifier.weight(1f).height(10.dp)) {
+                Box(Modifier.fillMaxWidth(n.asleep.seconds.toFloat() / longest).fillMaxHeight()
+                    .clip(RoundedCornerShape(3.dp)).background(DEEP))
+            }
+            Text(hm(n.asleep), Modifier.width(64.dp), style = MaterialTheme.typography.bodySmall, color = c.onSurface,
+                textAlign = TextAlign.End)
+        }
+    }
+    val avg = Duration.ofSeconds(nights.sumOf { it.asleep.seconds } / nights.size)
+    Row(Modifier.fillMaxWidth()) {
+        Text("Average", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+        Text(hm(avg), style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+    }
 }
 
 @Composable

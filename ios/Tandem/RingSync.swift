@@ -27,7 +27,8 @@ struct SyncReport: Codable, Identifiable {
 
     static let names = ["heart_rate": "Heart rate", "resting_heart_rate": "Resting heart rate", "spo2": "Blood oxygen",
                         "respiratory_rate": "Breathing rate", "steps": "Steps", "active_energy": "Active calories",
-                        "sleep_stage": "Sleep stages", "hrv_sdnn": "HRV", "hrv_rmssd": "HRV"]
+                        "sleep_stage": "Sleep stages", "hrv_sdnn": "HRV", "hrv_rmssd": "HRV",
+                        "distance": "Distance", "body_temperature": "Body temperature", "workout": "Workouts"]
 }
 
 extension Notification.Name {
@@ -47,14 +48,17 @@ actor RingSync {
         ("respiratory_rate", .respiratoryRate, bpm),
         ("steps", .stepCount, .count()),
         ("active_energy", .activeEnergyBurned, .kilocalorie()),
+        ("distance", .distanceWalkingRunning, .meter()),
+        ("body_temperature", .bodyTemperature, .degreeCelsius()),
     ]
+    static let workoutType = HKObjectType.workoutType()
     private static let sleepType = HKCategoryType(.sleepAnalysis)
     private static var readTypes: Set<HKObjectType> {
-        Set(quantities.map { HKQuantityType($0.id) as HKObjectType } + [sleepType])
+        Set(quantities.map { HKQuantityType($0.id) as HKObjectType } + [sleepType, workoutType])
     }
     // HRV isn't saved: the Fold sends RMSSD, HealthKit only takes SDNN (a different measure).
     private static var shareTypes: Set<HKSampleType> {
-        Set(quantities.filter { $0.wire != "hrv_sdnn" }.map { HKQuantityType($0.id) as HKSampleType } + [sleepType])
+        Set(quantities.filter { $0.wire != "hrv_sdnn" }.map { HKQuantityType($0.id) as HKSampleType } + [sleepType, workoutType])
     }
 
     private var running = false
@@ -81,6 +85,11 @@ actor RingSync {
     }
 
     func summary() async -> RingSummary { await RingSummary.load(store) }
+
+    /// True if some data type was added since Health access was last granted (iOS then asks only about those).
+    func needsAuthorization() async -> Bool {
+        (try? await store.statusForAuthorizationRequest(toShare: Self.shareTypes, read: Self.readTypes)) == .shouldRequest
+    }
 
     func requestAuthorization() async throws {
         try await store.requestAuthorization(toShare: Self.shareTypes, read: Self.readTypes)
@@ -174,6 +183,19 @@ actor RingSync {
         }
         newAnchors["sleep_stage"] = sleep.newAnchor
 
+        let workouts = try await HKAnchoredObjectQueryDescriptor(
+            predicates: [.workout(pred)], anchor: Self.anchor("workout")
+        ).result(for: store)
+        for w in workouts.addedSamples {
+            var rec: [String: Any] = ["uid": w.uuid.uuidString, "type": "workout", "start_ms": w.startDate.ms,
+                                      "end_ms": w.endDate.ms, "stage": Self.activityName(w.workoutActivityType)]
+            if let kcal = w.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?.doubleValue(for: .kilocalorie()) {
+                rec["value"] = kcal
+            }
+            out.append(rec)
+        }
+        newAnchors["workout"] = workouts.newAnchor
+
         for chunk in out.chunked(300) {
             _ = try await link.request(["type": "ring_push", "records": chunk])
         }
@@ -209,6 +231,40 @@ actor RingSync {
         case .asleepDeep: "deep"
         case .asleepREM: "rem"
         default: "asleep"
+        }
+    }
+
+    static func activityName(_ t: HKWorkoutActivityType) -> String {
+        switch t {
+        case .walking: "walking"
+        case .running: "running"
+        case .cycling: "cycling"
+        case .swimming: "swimming"
+        case .hiking: "hiking"
+        case .yoga: "yoga"
+        case .traditionalStrengthTraining, .functionalStrengthTraining: "strength"
+        case .highIntensityIntervalTraining: "hiit"
+        case .elliptical: "elliptical"
+        case .rowing: "rowing"
+        case .socialDance, .cardioDance: "dance"
+        default: "other"
+        }
+    }
+
+    static func activityType(_ s: String) -> HKWorkoutActivityType {
+        switch s {
+        case "walking": .walking
+        case "running": .running
+        case "cycling": .cycling
+        case "swimming": .swimming
+        case "hiking": .hiking
+        case "yoga": .yoga
+        case "strength": .traditionalStrengthTraining
+        case "hiit": .highIntensityIntervalTraining
+        case "elliptical": .elliptical
+        case "rowing": .rowing
+        case "dance": .cardioDance
+        default: .other
         }
     }
 
@@ -253,7 +309,14 @@ actor RingSync {
             let meta: [String: Any] = [HKMetadataKeySyncIdentifier: "ring:\(uid)", HKMetadataKeySyncVersion: version]
             let start = Date(ms: startMs), end = Date(ms: max(endMs, startMs))
 
-            if type == "sleep_stage", let stage = r["stage"] as? String {
+            if type == "workout", end > start {
+                guard store.authorizationStatus(for: Self.workoutType) == .sharingAuthorized else { continue }
+                let kcal = (r["value"] as? NSNumber)?.doubleValue
+                objects.append(HKWorkout(activityType: Self.activityType(r["stage"] as? String ?? "other"),
+                                         start: start, end: end, duration: end.timeIntervalSince(start),
+                                         totalEnergyBurned: kcal.map { HKQuantity(unit: .kilocalorie(), doubleValue: $0) },
+                                         totalDistance: nil, metadata: meta))
+            } else if type == "sleep_stage", let stage = r["stage"] as? String {
                 guard store.authorizationStatus(for: Self.sleepType) == .sharingAuthorized else { continue }
                 objects.append(HKCategorySample(type: Self.sleepType, value: Self.stageValue(stage).rawValue,
                                                 start: start, end: end, metadata: meta))
@@ -261,7 +324,7 @@ actor RingSync {
                 let qt = HKQuantityType(q.id)
                 guard store.authorizationStatus(for: qt) == .sharingAuthorized else { continue }
                 if q.wire == "spo2" { v /= 100 }
-                if [.stepCount, .activeEnergyBurned].contains(q.id), end <= start { continue }
+                if [.stepCount, .activeEnergyBurned, .distanceWalkingRunning].contains(q.id), end <= start { continue }
                 objects.append(HKQuantitySample(type: qt, quantity: HKQuantity(unit: q.unit, doubleValue: v),
                                                 start: start, end: end, metadata: meta))
             }

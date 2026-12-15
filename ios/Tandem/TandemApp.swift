@@ -99,9 +99,12 @@ struct RingDashboard: View {
         NavigationStack {
             List {
                 statusSection
+                if let warn = freshnessWarning { freshnessSection(warn) }
                 if !canWrite { healthSection }
                 todaySection
                 if let n = summary.lastNight { sleepSection(n) }
+                if summary.nights.count > 1 { nightsSection }
+                if !summary.workouts.isEmpty { workoutsSection }
                 if let last, last.ok, last.sentTotal + last.receivedTotal > 0 { lastSyncSection(last) }
                 historySection
                 Section {
@@ -128,6 +131,8 @@ struct RingDashboard: View {
         // Sync on open and every minute while the app is in the foreground.
         .task(id: phase) {
             guard phase == .active else { return }
+            // New data types were added in an update: ask for just those.
+            if await RingSync.shared.needsAuthorization() { try? await RingSync.shared.requestAuthorization() }
             await reload()
             while !Task.isCancelled {
                 await syncNow()
@@ -195,6 +200,14 @@ struct RingDashboard: View {
             if let r = summary.spo2 { metric("Blood oxygen", "lungs.fill", .teal, "\(Int(r.value.rounded()))%", r.date) }
             if let r = summary.hrv { metric("HRV", "waveform.path.ecg", .purple, "\(Int(r.value)) ms", r.date) }
             if let s = summary.stepsToday { metric("Steps", "figure.walk", .orange, s.formatted(.number.precision(.fractionLength(0))), nil) }
+            if let d = summary.distanceToday {
+                metric("Distance", "point.topleft.down.to.point.bottomright.curvepath", .green,
+                       Measurement(value: d, unit: UnitLength.meters).formatted(.measurement(width: .abbreviated, usage: .road)), nil)
+            }
+            if let t = summary.bodyTemperature {
+                metric("Temperature", "thermometer.medium", .orange,
+                       Measurement(value: t.value, unit: UnitTemperature.celsius).formatted(.measurement(width: .abbreviated)), t.date)
+            }
         }
     }
 
@@ -233,6 +246,79 @@ struct RingDashboard: View {
         HStack(spacing: 4) {
             Circle().fill(color).frame(width: 8, height: 8)
             Text("\(name) \(t.hoursMinutes)").foregroundStyle(.secondary)
+        }
+    }
+
+    /// Shown when RingConn hasn't copied the ring's data into Apple Health for a while.
+    private var freshnessWarning: String? {
+        guard let latest = summary.ringConnLatest, Date().timeIntervalSince(latest) > 6 * 3600 else { return nil }
+        return "RingConn last added ring data to Apple Health \(latest.formatted(.relative(presentation: .named)))."
+    }
+
+    private func freshnessSection(_ text: String) -> some View {
+        Section {
+            Label(text, systemImage: "clock.badge.exclamationmark").foregroundStyle(.orange)
+        } footer: {
+            Text("Tandem can only share what's in Apple Health. Open RingConn so it syncs with the ring; Tandem picks the new data up within a minute.")
+        }
+    }
+
+    private var nightsSection: some View {
+        Section("Last 7 nights") {
+            let longest = max(summary.nights.map(\.asleep).max() ?? 1, 1)
+            ForEach(summary.nights, id: \.end) { n in
+                HStack(spacing: 10) {
+                    Text(n.end.formatted(.dateTime.weekday(.abbreviated).day()))
+                        .font(.subheadline).frame(width: 56, alignment: .leading)
+                    GeometryReader { g in
+                        RoundedRectangle(cornerRadius: 3).fill(.indigo.gradient)
+                            .frame(width: max(4, g.size.width * n.asleep / longest))
+                    }
+                    .frame(height: 10)
+                    Text(n.asleep.hoursMinutes).font(.subheadline.monospacedDigit()).frame(width: 64, alignment: .trailing)
+                }
+            }
+            let avg = summary.nights.map(\.asleep).reduce(0, +) / Double(summary.nights.count)
+            HStack {
+                Text("Average").foregroundStyle(.secondary)
+                Spacer()
+                Text(avg.hoursMinutes).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .font(.subheadline)
+        }
+    }
+
+    private var workoutsSection: some View {
+        Section("Workouts this week") {
+            ForEach(summary.workouts) { w in
+                HStack {
+                    Label(w.activity.capitalized, systemImage: Self.workoutIcon(w.activity))
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text(w.end.timeIntervalSince(w.start).hoursMinutes
+                             + (w.kcal.map { " · \(Int($0)) kcal" } ?? ""))
+                            .font(.subheadline.monospacedDigit())
+                        Text(w.start.formatted(date: .abbreviated, time: .shortened)).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    static func workoutIcon(_ a: String) -> String {
+        switch a {
+        case "walking": "figure.walk"
+        case "running": "figure.run"
+        case "cycling": "figure.outdoor.cycle"
+        case "swimming": "figure.pool.swim"
+        case "hiking": "figure.hiking"
+        case "yoga": "figure.yoga"
+        case "strength": "figure.strengthtraining.traditional"
+        case "hiit": "figure.highintensity.intervaltraining"
+        case "elliptical": "figure.elliptical"
+        case "rowing": "figure.rower"
+        case "dance": "figure.dance"
+        default: "figure.mixed.cardio"
         }
     }
 
