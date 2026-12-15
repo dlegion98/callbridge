@@ -20,7 +20,12 @@ TYPES = {
     "hrv_sdnn",    # Apple Health only
     "steps", "active_energy",                                        # intervals
     "sleep_stage",                                                   # interval + stage + session
+    "distance",          # metres, interval
+    "body_temperature",  # °C, instant
+    "workout",           # interval; stage = activity (running, walking, ...), value = kcal if known
 }
+ACTIVITIES = {"walking", "running", "cycling", "swimming", "hiking", "yoga", "strength", "hiit",
+              "elliptical", "rowing", "dance", "other"}
 STAGES = {"awake", "light", "deep", "rem", "asleep", "in_bed"}
 PULL_LIMIT = 500
 
@@ -52,6 +57,8 @@ class RingStore:
         stage, session = r.get("stage"), r.get("session")
         if typ == "sleep_stage" and (stage not in STAGES or not session):
             raise ValueError(f"sleep_stage {uid} needs stage and session")
+        if typ == "workout" and stage not in ACTIVITIES:
+            stage = "other"
         return uid, typ, start, end, value, stage, None if session is None else str(session)[:200]
 
     def push(self, device: str, records: list[dict]) -> dict:

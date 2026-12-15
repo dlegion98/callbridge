@@ -49,6 +49,19 @@ def test_store_paging_and_validation(tmp_path):
         s.push("fold", [{"uid": "y", "type": "nope", "start_ms": 0, "end_ms": 1}])
 
 
+def test_new_types(tmp_path):
+    from tandem.ring import RingStore
+    s = RingStore(tmp_path / "r.db")
+    s.push("iphone", [
+        {"uid": "d", "type": "distance", "start_ms": 0, "end_ms": 60000, "value": 812.5},
+        {"uid": "t", "type": "body_temperature", "start_ms": 5, "end_ms": 5, "value": 36.4},
+        {"uid": "w", "type": "workout", "start_ms": 0, "end_ms": 1800000, "value": 250, "stage": "running"},
+        {"uid": "w2", "type": "workout", "start_ms": 0, "end_ms": 60, "stage": "kitesurfing"},
+    ])
+    got = {r["uid"]: r for r in s.pull("fold", 0)["records"]}
+    assert got["w"]["stage"] == "running" and got["w2"]["stage"] == "other" and got["d"]["value"] == 812.5
+
+
 def test_websocket_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setenv("TANDEM_DATA", str(tmp_path))
     monkeypatch.setenv("TANDEM_PORT", "18765")
