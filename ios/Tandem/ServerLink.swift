@@ -46,6 +46,8 @@ final class ServerLink: NSObject, URLSessionDelegate {
     private var session: URLSession!
     private var task: URLSessionWebSocketTask?
     private var nextReq = 1
+    /// The address that answered, e.g. 192.168.1.249 (home) or 100.x (Tailscale).
+    private(set) var host = ""
 
     private init(_ pairing: Pairing) {
         self.pairing = pairing
@@ -79,6 +81,7 @@ final class ServerLink: NSObject, URLSessionDelegate {
                 let pong = try await withTimeout(6) { try await self.receive(t) }
                 guard pong["type"] as? String == "pong" else { throw LinkError.protocolError }
                 task = t
+                self.host = host
                 return
             } catch {
                 t.cancel(with: .goingAway, reason: nil)
@@ -164,6 +167,15 @@ final class ServerLink: NSObject, URLSessionDelegate {
             completionHandler(.cancelAuthenticationChallenge, nil)
         }
     }
+}
+
+/// "home Wi-Fi", "Tailscale" or the address itself.
+func routeName(_ host: String) -> String {
+    let p = host.split(separator: ".").compactMap { Int($0) }
+    guard p.count == 4 else { return host }
+    if p[0] == 10 || (p[0] == 192 && p[1] == 168) || (p[0] == 172 && (16...31).contains(p[1])) { return "home Wi-Fi" }
+    if p[0] == 100 && (64...127).contains(p[1]) { return "Tailscale" }
+    return host
 }
 
 func withTimeout<T>(_ seconds: Double, _ op: @escaping () async throws -> T) async throws -> T {

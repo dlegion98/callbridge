@@ -24,7 +24,12 @@ import javax.net.ssl.X509TrustManager
  * works while the main connection is paused (iPhone nearby, direct mode). Same pairing code and the
  * same pinned certificate. The server treats it as ring-only: no calls, texts or notifications.
  */
-class RingLink private constructor(private val ws: WebSocket, private val inbox: Channel<JSONObject>) {
+class RingLink private constructor(
+    private val ws: WebSocket,
+    private val inbox: Channel<JSONObject>,
+    /** The address that answered: home Wi-Fi or Tailscale. */
+    val host: String,
+) {
     private var nextReq = 1
 
     /** Sends a message and waits for the reply with the same "req" id. */
@@ -87,7 +92,7 @@ class RingLink private constructor(private val ws: WebSocket, private val inbox:
             })
             try {
                 withTimeout(8_000) { opened.await() }
-                val link = RingLink(ws, inbox)
+                val link = RingLink(ws, inbox, host)
                 link.request(JSONObject().put("type", "ping"), 8_000)   // also proves the token was accepted
                 return link
             } catch (e: Exception) {

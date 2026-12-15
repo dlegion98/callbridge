@@ -201,7 +201,9 @@ private fun ServerPanel(refresh: () -> Unit) {
             Toast.makeText(ctx, "That isn't a valid Tandem pairing code", Toast.LENGTH_LONG).show()
             return
         }
+        if (Pairing.rawCode(ctx) != raw.trim()) RingSync.resetState(ctx) // new server: ring sync starts afresh
         Pairing.save(ctx, raw)
+        RingSync.syncNow()
         App.startBridge(ctx)
         BridgeService.reload(ctx)
         code = ""

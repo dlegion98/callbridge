@@ -3,11 +3,14 @@ package com.dlegion.tandem
 import android.content.Context
 import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.changes.UpsertionChange
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.*
 import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.request.AggregateRequest
+import androidx.health.connect.client.request.ChangesTokenRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.units.Energy
@@ -24,6 +27,8 @@ import java.io.File
 import java.text.DateFormat
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Date
 import kotlin.reflect.KClass
 
@@ -44,6 +49,7 @@ object RingSync {
     )
     // HRV isn't saved: Health Connect only has RMSSD and the iPhone sends SDNN, a different measure.
     private val WRITE_TYPES = READ_TYPES - HeartRateVariabilityRmssdRecord::class
+    private val EXPORT_TYPES = READ_TYPES
 
     val PERMISSIONS: Set<String> =
         READ_TYPES.map { HealthPermission.getReadPermission(it) }.toSet() +
@@ -55,6 +61,12 @@ object RingSync {
 
     private val _status = MutableStateFlow("")
     val status: StateFlow<String> = _status
+    private val _history = MutableStateFlow<List<SyncReport>>(emptyList())
+    /** Recent syncs, newest first. */
+    val history: StateFlow<List<SyncReport>> = _history
+    private val _syncing = MutableStateFlow(false)
+    val syncing: StateFlow<Boolean> = _syncing
+    private val foreground = MutableStateFlow(false)
     private val trigger = Channel<Unit>(Channel.CONFLATED)
 
     fun available(ctx: Context) = HealthConnectClient.getSdkStatus(ctx) == HealthConnectClient.SDK_AVAILABLE
@@ -65,25 +77,114 @@ object RingSync {
 
     fun syncNow() { trigger.trySend(Unit) }
 
-    /** Runs for the life of BridgeService: syncs on start, every 15 minutes (hourly in battery saver), and on request. */
+    /** Tandem's screen is showing: sync straight away, then every minute until it's closed. */
+    fun setForeground(on: Boolean) {
+        foreground.value = on
+        if (on) syncNow()
+    }
+
+    /** Forget everything tied to the old server (cursor, change tokens, history), e.g. after pairing again. */
+    fun resetState(ctx: Context) {
+        ctx.getSharedPreferences("ring", Context.MODE_PRIVATE).edit().clear().apply()
+        _history.value = emptyList()
+        _status.value = ""
+    }
+
+    /**
+     * Runs for the life of BridgeService: syncs on start, every minute while Tandem is open,
+     * otherwise every 15 minutes (hourly in battery saver), and on request.
+     */
     suspend fun loop(ctx: Context) {
         val prefs = ctx.getSharedPreferences("ring", Context.MODE_PRIVATE)
         _status.value = prefs.getString("status", "")!!
+        _history.value = SyncReport.listFrom(prefs.getString("history", null))
         while (true) {
             if (Pairing.load(ctx) != null && available(ctx) && hasPermissions(ctx)) {
-                val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
-                val result = try {
+                _syncing.value = true
+                val report = try {
                     withContext(Dispatchers.Default) { RingLink.use(ctx) { Worker(ctx, it).run() } }
                 } catch (e: Exception) {
                     Log.w(TAG, "sync failed", e)
-                    e.message ?: e.javaClass.simpleName
+                    SyncReport(error = e.message ?: e.javaClass.simpleName)
                 }
-                _status.value = "$time — $result"
-                prefs.edit().putString("status", _status.value).apply()
+                _syncing.value = false
+                val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(report.time))
+                _status.value = "$time — ${report.summary}"
+                _history.value = (listOf(report) + _history.value).take(30)
+                prefs.edit().putString("status", _status.value)
+                    .putString("history", SyncReport.listTo(_history.value)).apply()
             }
-            val minutes = if (Power.saving.value) 60L else 15L
+            val minutes = when {
+                foreground.value -> 1L
+                Power.saving.value -> 60L
+                else -> 15L
+            }
             withTimeoutOrNull(Duration.ofMinutes(minutes).toMillis()) { trigger.receive() }
         }
+    }
+
+    // ---------- today's ring data, for the Ring sync card ----------
+
+    data class Reading(val value: Double, val time: Instant)
+    data class Night(
+        val start: Instant, val end: Instant,
+        val deep: Duration, val light: Duration, val rem: Duration, val other: Duration, val awake: Duration,
+    ) {
+        val asleep: Duration get() = deep + light + rem + other
+    }
+    data class Summary(
+        val heartRate: Reading? = null, val restingHeartRate: Reading? = null, val spo2: Reading? = null,
+        val hrv: Reading? = null, val stepsToday: Long? = null, val lastNight: Night? = null,
+    ) {
+        val isEmpty get() = heartRate == null && restingHeartRate == null && spo2 == null && hrv == null &&
+            stepsToday == null && lastNight == null
+    }
+
+    /** Latest ring readings in Health Connect: RingConn's own, plus what Tandem saved from the iPhone. */
+    suspend fun summary(ctx: Context): Summary? = withContext(Dispatchers.Default) {
+        if (!hasPermissions(ctx)) return@withContext null
+        val hc = HealthConnectClient.getOrCreate(ctx)
+        val pkg = ctx.getSharedPreferences("ring", Context.MODE_PRIVATE).getString("pkg", "").orEmpty()
+        val origins = setOfNotNull(pkg.takeIf { it.isNotBlank() }?.let { DataOrigin(it) }, DataOrigin(ctx.packageName))
+        val week = TimeRangeFilter.after(Instant.now().minus(Duration.ofDays(7)))
+        suspend fun <T : Record> newest(t: KClass<T>, range: TimeRangeFilter = week): T? = runCatching {
+            hc.readRecords(ReadRecordsRequest(recordType = t, timeRangeFilter = range, dataOriginFilter = origins,
+                ascendingOrder = false, pageSize = 1)).records.firstOrNull()
+        }.getOrNull()
+
+        val hr = newest(HeartRateRecord::class)?.samples?.maxByOrNull { it.time }
+        val rhr = newest(RestingHeartRateRecord::class)
+        val ox = newest(OxygenSaturationRecord::class)
+        val hrv = newest(HeartRateVariabilityRmssdRecord::class)
+        val dayStart = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant()
+        val steps = runCatching {
+            hc.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL),
+                TimeRangeFilter.between(dayStart, Instant.now()), origins))[StepsRecord.COUNT_TOTAL]
+        }.getOrNull()
+        val night = newest(SleepSessionRecord::class, TimeRangeFilter.after(Instant.now().minus(Duration.ofHours(30))))
+            ?.takeIf { it.endTime.isAfter(Instant.now().minus(Duration.ofHours(24))) }
+            ?.let { s ->
+                fun total(vararg types: Int) = s.stages.filter { it.stage in types }
+                    .fold(Duration.ZERO) { acc, st -> acc + Duration.between(st.startTime, st.endTime) }
+                Night(
+                    start = s.startTime, end = s.endTime,
+                    deep = total(SleepSessionRecord.STAGE_TYPE_DEEP),
+                    light = total(SleepSessionRecord.STAGE_TYPE_LIGHT),
+                    rem = total(SleepSessionRecord.STAGE_TYPE_REM),
+                    other = if (s.stages.isEmpty()) Duration.between(s.startTime, s.endTime)
+                            else total(SleepSessionRecord.STAGE_TYPE_SLEEPING, SleepSessionRecord.STAGE_TYPE_UNKNOWN),
+                    awake = total(SleepSessionRecord.STAGE_TYPE_AWAKE, SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED,
+                        SleepSessionRecord.STAGE_TYPE_OUT_OF_BED),
+                )
+            }
+        Summary(
+            heartRate = hr?.let { Reading(it.beatsPerMinute.toDouble(), it.time) },
+            restingHeartRate = rhr?.let { Reading(it.beatsPerMinute.toDouble(), it.time) },
+            spo2 = ox?.let { Reading(it.percentage.value, it.time) },
+            hrv = hrv?.let { Reading(it.heartRateVariabilityMillis, it.time) },
+            stepsToday = steps,
+            lastNight = night?.takeIf { it.asleep > Duration.ZERO },
+        )
     }
 
     private class Worker(private val ctx: Context, private val link: RingLink) {
@@ -96,12 +197,12 @@ object RingSync {
             get() = prefs.getString("pkg", "")!!
             set(v) { prefs.edit().putString("pkg", v).apply() }
 
-        suspend fun run(): String {
+        suspend fun run(): SyncReport {
             val granted = hc.permissionController.getGrantedPermissions()
             if (ringPkg.isBlank()) ringPkg = findRingConn(granted).orEmpty()
-            val sent = if (ringPkg.isNotBlank()) export(granted) else 0
+            val sent = if (ringPkg.isNotBlank()) export(granted) else emptyMap()
             val got = import(granted)
-            return "sent $sent, received $got" + if (ringPkg.isBlank()) " (ring isn't paired to this phone)" else ""
+            return SyncReport(route = routeName(link.host), sent = sent, received = got, ringHere = ringPkg.isNotBlank())
         }
 
         /** RingConn's package, found from whoever wrote heart rate or sleep in the last month. */
@@ -116,40 +217,58 @@ object RingSync {
         }
 
         // ---------- send: RingConn records on this phone -> server ----------
-        private suspend fun export(granted: Set<String>): Int {
-            // A rolling window; the server ignores records that haven't changed.
-            val firstRun = !prefs.getBoolean("exported", false)
-            val from = Instant.now().minus(Duration.ofDays(if (firstRun) 30 else 3))
+        /**
+         * Sends only what RingConn added or changed since the last successful sync, using a Health Connect
+         * change token (the first sync, or one after the token expires, sends the last 30 days).
+         */
+        private suspend fun export(granted: Set<String>): Map<String, Int> {
+            val types = EXPORT_TYPES.filter { HealthPermission.getReadPermission(it) in granted }.toSet()
+            if (types.isEmpty()) return emptyMap()
             val origin = setOf(DataOrigin(ringPkg))
-            val out = mutableListOf<JSONObject>()
-            suspend fun <T : Record> each(t: KClass<T>, f: (T) -> Unit) {
-                if (HealthPermission.getReadPermission(t) in granted) readAll(t, from, origin).forEach(f)
-            }
-
-            each(HeartRateRecord::class) { r ->
-                r.samples.forEachIndexed { i, s -> out += point("${r.metadata.id}:$i", "heart_rate", s.time, s.beatsPerMinute.toDouble()) }
-            }
-            each(RestingHeartRateRecord::class) { out += point(it.metadata.id, "resting_heart_rate", it.time, it.beatsPerMinute.toDouble()) }
-            each(HeartRateVariabilityRmssdRecord::class) { out += point(it.metadata.id, "hrv_rmssd", it.time, it.heartRateVariabilityMillis) }
-            each(OxygenSaturationRecord::class) { out += point(it.metadata.id, "spo2", it.time, it.percentage.value) }
-            each(RespiratoryRateRecord::class) { out += point(it.metadata.id, "respiratory_rate", it.time, it.rate) }
-            each(StepsRecord::class) { out += span(it.metadata.id, "steps", it.startTime, it.endTime, it.count.toDouble()) }
-            each(ActiveCaloriesBurnedRecord::class) { out += span(it.metadata.id, "active_energy", it.startTime, it.endTime, it.energy.inKilocalories) }
-            each(SleepSessionRecord::class) { s ->
-                val stages = s.stages.ifEmpty {
-                    listOf(SleepSessionRecord.Stage(startTime = s.startTime, endTime = s.endTime, stage = SleepSessionRecord.STAGE_TYPE_SLEEPING))
-                }
-                stages.forEachIndexed { i, st ->
-                    out += JSONObject().put("uid", "${s.metadata.id}:$i").put("type", "sleep_stage")
-                        .put("start_ms", st.startTime.toEpochMilli()).put("end_ms", st.endTime.toEpochMilli())
-                        .put("stage", hcToStage(st.stage)).put("session", s.metadata.id)
+            val key = "changes:$ringPkg:" + types.map { it.simpleName.orEmpty() }.sorted().joinToString(",").hashCode()
+            val records = mutableListOf<Record>()
+            var next: String? = null
+            prefs.getString(key, null)?.let { saved ->
+                var token = saved
+                while (true) {
+                    val resp = hc.getChanges(token)
+                    if (resp.changesTokenExpired) { records.clear(); next = null; break }
+                    resp.changes.forEach { if (it is UpsertionChange) records += it.record }
+                    token = resp.nextChangesToken
+                    next = token
+                    if (!resp.hasMore) break
                 }
             }
+            if (next == null) {
+                // Take the token first, so nothing written during the full read is missed.
+                next = hc.getChangesToken(ChangesTokenRequest(types, origin))
+                val from = Instant.now().minus(Duration.ofDays(30))
+                for (t in types) records += readAll(t, from, origin)
+            }
+            val out = records.flatMap { toWire(it) }
             for (chunk in out.chunked(CHUNK)) {
                 link.request(JSONObject().put("type", "ring_push").put("records", JSONArray(chunk)))
             }
-            prefs.edit().putBoolean("exported", true).apply()
-            return out.size
+            prefs.edit().putString(key, next).apply()   // only once the server has everything
+            return out.groupingBy { it.getString("type") }.eachCount()
+        }
+
+        private fun toWire(r: Record): List<JSONObject> = when (r) {
+            is HeartRateRecord -> r.samples.mapIndexed { i, s -> point("${r.metadata.id}:$i", "heart_rate", s.time, s.beatsPerMinute.toDouble()) }
+            is RestingHeartRateRecord -> listOf(point(r.metadata.id, "resting_heart_rate", r.time, r.beatsPerMinute.toDouble()))
+            is HeartRateVariabilityRmssdRecord -> listOf(point(r.metadata.id, "hrv_rmssd", r.time, r.heartRateVariabilityMillis))
+            is OxygenSaturationRecord -> listOf(point(r.metadata.id, "spo2", r.time, r.percentage.value))
+            is RespiratoryRateRecord -> listOf(point(r.metadata.id, "respiratory_rate", r.time, r.rate))
+            is StepsRecord -> listOf(span(r.metadata.id, "steps", r.startTime, r.endTime, r.count.toDouble()))
+            is ActiveCaloriesBurnedRecord -> listOf(span(r.metadata.id, "active_energy", r.startTime, r.endTime, r.energy.inKilocalories))
+            is SleepSessionRecord -> r.stages.ifEmpty {
+                listOf(SleepSessionRecord.Stage(startTime = r.startTime, endTime = r.endTime, stage = SleepSessionRecord.STAGE_TYPE_SLEEPING))
+            }.mapIndexed { i, st ->
+                JSONObject().put("uid", "${r.metadata.id}:$i").put("type", "sleep_stage")
+                    .put("start_ms", st.startTime.toEpochMilli()).put("end_ms", st.endTime.toEpochMilli())
+                    .put("stage", hcToStage(st.stage)).put("session", r.metadata.id)
+            }
+            else -> emptyList()
         }
 
         private fun point(uid: String, type: String, t: Instant, v: Double) = span(uid, type, t, t, v)
@@ -157,16 +276,17 @@ object RingSync {
             .put("uid", uid).put("type", type).put("start_ms", s.toEpochMilli()).put("end_ms", e.toEpochMilli()).put("value", v)
 
         // ---------- receive: the iPhone's RingConn records -> Health Connect ----------
-        private suspend fun import(granted: Set<String>): Int {
-            var count = 0
+        private suspend fun import(granted: Set<String>): Map<String, Int> {
+            val counts = mutableMapOf<String, Int>()
             do {
                 val page = link.request(JSONObject().put("type", "ring_pull").put("since", cursor))
                 val arr = page.getJSONArray("records")
-                write(List(arr.length()) { arr.getJSONObject(it) }, granted)
-                count += arr.length()
+                val recs = List(arr.length()) { arr.getJSONObject(it) }
+                write(recs, granted)
+                recs.forEach { counts.merge(it.getString("type"), 1, Int::plus) }
                 cursor = page.getLong("cursor")       // committed per page, so a dropped connection resumes
             } while (page.optBoolean("more"))
-            return count
+            return counts
         }
 
         private suspend fun write(recs: List<JSONObject>, granted: Set<String>) {
