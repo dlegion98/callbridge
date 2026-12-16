@@ -48,6 +48,7 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
         if (!Prefs.mirrorNotifications(ctx)) return false
         if (n.app == IMESSAGE_APP && !n.direct && Hub.client.state.value.messagesUp) return false // shown as a text instead
         if (n.app in Prefs.mutedApps(ctx)) return false
+        if (alsoOnFold(ctx, n)) return false
         return n.title.isNotBlank() || n.message.isNotBlank()
     }
 
@@ -72,9 +73,12 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
         // Show the matching Android app's icon (WhatsApp, Gmail…) when it's installed on the Fold.
         val target = AppMatch.resolve(ctx, n.app, n.appName)
         AppMatch.icon(ctx, target)?.let { b.setLargeIcon(it) }
-        AppMatch.label(target)?.let { if (target !is AppMatch.Target.Tab) b.addAction(0, "Open $it", openIntent(n)) }
-        if (n.positive.isNotBlank()) b.addAction(0, n.positive, action(n.uid, true, n.direct))
-        if (n.negative.isNotBlank()) b.addAction(0, n.negative, action(n.uid, false, n.direct))
+        // Android shows at most three buttons: the iPhone's own actions first, then Mute, then Open.
+        var buttons = 0
+        if (n.positive.isNotBlank()) { b.addAction(0, n.positive, action(n.uid, true, n.direct)); buttons++ }
+        if (n.negative.isNotBlank()) { b.addAction(0, n.negative, action(n.uid, false, n.direct)); buttons++ }
+        if (n.app.isNotBlank() && n.app != IMESSAGE_APP) { b.addAction(0, "Mute ${n.appName.ifBlank { "app" }}", muteIntent(n)); buttons++ }
+        AppMatch.label(target)?.let { if (target !is AppMatch.Target.Tab && buttons < 3) b.addAction(0, "Open $it", openIntent(n)) }
         // Swiping it away on the Fold clears it on the iPhone too, when the iPhone offers "Clear".
         if (n.negative.lowercase() in setOf("clear", "dismiss")) b.setDeleteIntent(action(n.uid, false, n.direct))
         nm.notify(TAG_IOS, idFor(n.uid), b.build())
@@ -104,6 +108,12 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
         note.flags = note.flags or android.app.Notification.FLAG_INSISTENT
         nm.notify(TAG_IOS, idFor(n.uid), note)
     }
+
+    private fun muteIntent(n: IosNotification): PendingIntent = PendingIntent.getBroadcast(
+        ctx, ("mute" + n.app).hashCode(),
+        Intent(ctx, MirrorReceiver::class.java).setAction(MUTE).putExtra(EXTRA_APP, n.app),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     private fun action(uid: Long, positive: Boolean, direct: Boolean = false): PendingIntent = PendingIntent.getBroadcast(
         ctx, (uid * 2 + if (positive) 1 else 0).toInt(),
@@ -198,6 +208,16 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
         const val MEDIA = "media"
         const val EXTRA_COMMAND = "command"
         const val EXTRA_THREAD = "thread"
+        const val MUTE = "mute_app"
+        const val EXTRA_APP = "app"
+
+        /**
+         * True when the same app is installed on the Fold, so it already notifies here by itself and the iPhone's
+         * copy would be a duplicate. Off with the setting, or per app with "Show anyway".
+         */
+        fun alsoOnFold(ctx: Context, n: IosNotification): Boolean =
+            Prefs.skipAppsOnFold(ctx) && n.app.isNotBlank() && n.app !in Prefs.alwaysShow(ctx) &&
+                AppMatch.resolve(ctx, n.app, n.appName) is AppMatch.Target.App
         const val EXTRA_NUMBER = "number"
         const val KEY_REPLY = "reply"
 
@@ -209,6 +229,11 @@ class Mirror(private val ctx: Context) : BridgeClient.Listener {
 class MirrorReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent): Unit = CrashReporter.guard {
         when (intent.action) {
+            Mirror.MUTE -> {
+                val app = intent.getStringExtra(Mirror.EXTRA_APP) ?: return@guard
+                Prefs.setMuted(ctx, app, true)
+                Hub.mirror.onNotificationsReset(emptyList()) // clears that app's notifications here
+            }
             Mirror.IOS_ACTION -> {
                 val uid = intent.getLongExtra(Mirror.EXTRA_UID, -1)
                 if (uid >= 0 && intent.getBooleanExtra(Mirror.EXTRA_DIRECT, false)) {
@@ -292,6 +317,17 @@ object Prefs {
 
     fun directMode(ctx: Context) = p(ctx).getBoolean("direct", false)
     fun setDirectMode(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("direct", on).apply()
+
+    /** Skip iPhone notifications from apps that are also installed on the Fold (they notify here themselves). */
+    fun skipAppsOnFold(ctx: Context) = p(ctx).getBoolean("skip_on_fold", true)
+    fun setSkipAppsOnFold(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("skip_on_fold", on).apply()
+
+    /** iPhone apps to mirror even though they're also on the Fold. */
+    fun alwaysShow(ctx: Context): Set<String> = p(ctx).getStringSet("always_show", emptySet()) ?: emptySet()
+    fun setAlwaysShow(ctx: Context, app: String, on: Boolean) {
+        val now = alwaysShow(ctx).toMutableSet().apply { if (on) add(app) else remove(app) }
+        p(ctx).edit().putStringSet("always_show", now).apply()
+    }
 
     fun mutedApps(ctx: Context): Set<String> = p(ctx).getStringSet("muted", emptySet()) ?: emptySet()
     fun setMuted(ctx: Context, app: String, muted: Boolean) {

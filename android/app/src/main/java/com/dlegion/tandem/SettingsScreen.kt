@@ -264,6 +264,38 @@ private fun ServerPanel(refresh: () -> Unit) {
     }
 }
 
+/** iPhone apps seen recently that are also on the Fold: skipped, or shown anyway. */
+@Composable
+private fun SkippedApps(refresh: () -> Unit) {
+    val ctx = LocalContext.current
+    val c = MaterialTheme.colorScheme
+    val history by NotificationHistory.entries.collectAsStateWithLifecycle()
+    val always = Prefs.alwaysShow(ctx)
+    val apps = remember(history) {
+        history.filter { !it.isCall && it.app.isNotBlank() && it.app != Mirror.IMESSAGE_APP }
+            .distinctBy { it.app }
+            .filter { AppMatch.resolve(ctx, it.app, it.appName) is AppMatch.Target.App }
+            .sortedBy { it.appName.lowercase() }
+    }
+    if (apps.isEmpty()) return
+    Text("Also on this Fold", style = MaterialTheme.typography.labelLarge)
+    apps.forEach { n ->
+        val shown = n.app in always
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(n.appName.ifBlank { n.app.substringAfterLast('.') })
+                Text(if (shown) "Shown from both phones" else "Skipped – the Fold's app notifies you",
+                    style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+            }
+            TextButton(onClick = {
+                Prefs.setAlwaysShow(ctx, n.app, !shown)
+                Hub.mirror.onNotificationsReset(emptyList())
+                refresh()
+            }) { Text(if (shown) "Skip" else "Show anyway") }
+        }
+    }
+}
+
 @Composable
 private fun NotificationPanel(refresh: () -> Unit) {
     val ctx = LocalContext.current
@@ -275,6 +307,17 @@ private fun NotificationPanel(refresh: () -> Unit) {
             Hub.mirror.onNotificationsReset(emptyList())
             refresh()
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SettingSwitch(
+            "Skip apps that are also on this Fold",
+            "If an app is installed on both phones, the Fold's own copy already notifies you, so the iPhone's isn't shown too.",
+            Prefs.skipAppsOnFold(ctx),
+        ) {
+            Prefs.setSkipAppsOnFold(ctx, it)
+            Hub.mirror.onNotificationsReset(emptyList())
+            refresh()
+        }
+        if (Prefs.skipAppsOnFold(ctx)) SkippedApps(refresh)
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         QuietHours(refresh)
         if (muted.isNotEmpty()) {
