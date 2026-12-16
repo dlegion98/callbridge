@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -103,6 +104,15 @@ fun RingPanel(resumeTick: Int) {
                     OutlinedButton(onClick = { RingSync.syncNow() }, enabled = !syncing) { Text(if (syncing) "Syncing…" else "Sync now") }
                     OutlinedButton(onClick = { showQr = true }) { Text("Pair iPhone") }
                 }
+                Text(
+                    "To see this in Samsung Health: Samsung Health › Settings › Health Connect, then let Samsung Health read " +
+                        "steps, heart rate, sleep, blood oxygen and exercise. It doesn't import resting heart rate, breathing " +
+                        "rate, HRV or temperature from other apps.",
+                    style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
+                )
+                TextButton(onClick = {
+                    runCatching { ctx.startActivity(HealthConnectClient.getHealthConnectManageDataIntent(ctx)) }
+                }) { Text("Open Health Connect settings") }
             }
         }
     }
