@@ -68,6 +68,6 @@ fun DiagnosticsPanel() {
             "Diagnostics include the app version, your phone model, connection status, recent errors and Tandem's own log.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        OutlinedButton(onClick = { CrashReporter.share(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Share diagnostics") }
+        TextButton(onClick = { CrashReporter.share(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Share diagnostics") }
     }
 }

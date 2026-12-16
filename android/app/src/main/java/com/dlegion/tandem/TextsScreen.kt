@@ -290,7 +290,7 @@ private fun MessageBubble(m: TextMessage) {
     val ctx = LocalContext.current
     val c = MaterialTheme.colorScheme
     val bg = when {
-        m.incoming -> c.surfaceContainerHighest
+        m.incoming -> c.surfaceContainerHigh
         m.failed -> c.errorContainer
         else -> c.primary
     }
@@ -306,8 +306,8 @@ private fun MessageBubble(m: TextMessage) {
                     .background(
                         bg,
                         RoundedCornerShape(
-                            topStart = 20.dp, topEnd = 20.dp,
-                            bottomStart = if (m.incoming) 6.dp else 20.dp, bottomEnd = if (m.incoming) 20.dp else 6.dp,
+                            topStart = 18.dp, topEnd = 18.dp,
+                            bottomStart = if (m.incoming) 4.dp else 18.dp, bottomEnd = if (m.incoming) 18.dp else 4.dp,
                         ),
                     )
                     .combinedClickable(
@@ -317,7 +317,7 @@ private fun MessageBubble(m: TextMessage) {
                             Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
                         },
                     )
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
             ) { Text(m.text, color = fg, style = MaterialTheme.typography.bodyLarge) }
             Text(
                 when {

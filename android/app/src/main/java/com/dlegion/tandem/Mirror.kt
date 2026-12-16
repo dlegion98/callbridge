@@ -296,7 +296,7 @@ object Prefs {
     fun mirrorNotifications(ctx: Context) = p(ctx).getBoolean("mirror", true)
     fun setMirrorNotifications(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("mirror", on).apply()
 
-    fun dynamicColour(ctx: Context) = p(ctx).getBoolean("dynamic_colour", true)
+    fun dynamicColour(ctx: Context) = p(ctx).getBoolean("dynamic_colour", false)
     fun setDynamicColour(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("dynamic_colour", on).apply()
 
     // Quiet hours: iPhone notifications and texts arrive silently (calls still ring).

@@ -2,6 +2,9 @@
 
 package com.dlegion.tandem
 
+import androidx.compose.ui.res.painterResource
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.clickable
 import android.Manifest
 import android.app.Activity
 import android.app.NotificationManager
@@ -75,70 +78,91 @@ fun rememberDirectModeEnabler(onChanged: (Boolean) -> Unit = {}): (Boolean) -> U
 }
 
 @Composable
-fun SettingsScreen(resumeTick: Int) {
+fun SettingsScreen(resumeTick: Int, wide: Boolean = false, onOpenHealth: () -> Unit = {}) {
     val ctx = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     @Suppress("UNUSED_VARIABLE") val t = resumeTick + tick
     val refresh: () -> Unit = { tick++ }
 
+    // Two columns when the Fold is open: connections and alerts on the left, the rest on the right.
+    val left: @Composable () -> Unit = {
+        SectionTitle("Connections")
+        DirectPanel(refresh)
+        androidx.compose.foundation.layout.Spacer(Modifier.padding(5.dp))
+        ServerPanel(refresh)
+
+        SectionTitle("Ring sync")
+        Panel {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onOpenHealth),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconTile(R.drawable.ic_heart, MaterialTheme.colorScheme.iosPink)
+                androidx.compose.foundation.layout.Spacer(Modifier.padding(6.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Health", style = MaterialTheme.typography.bodyLarge)
+                    Text(RingSync.status.value.ifEmpty { "RingConn data on both phones" },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                }
+                Icon(painterResource(R.drawable.ic_chevron), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        SectionTitle("Notifications")
+        NotificationPanel(refresh)
+
+        SectionTitle("Notification history")
+        HistoryPanel()
+    }
+    val right: @Composable () -> Unit = {
+        SectionTitle("Battery")
+        BatteryPanel(refresh)
+
+        SectionTitle("Permissions & battery")
+        PermissionsPanel(refresh)
+
+        if (Build.VERSION.SDK_INT >= 31) {
+            SectionTitle("Appearance")
+            Panel {
+                SettingSwitch(
+                    "Colours from your wallpaper", "Material You. Off uses Tandem's iPhone-style colours.",
+                    Prefs.dynamicColour(ctx),
+                ) {
+                    Prefs.setDynamicColour(ctx, it)
+                    (ctx as? Activity)?.recreate()
+                }
+            }
+        }
+
+        SectionTitle("Updates")
+        UpdateCard()
+
+        SectionTitle("Help & diagnostics")
+        DiagnosticsPanel()
+
+        SectionTitle("About")
+        Panel {
+            Text("Tandem ${Updater.currentName(ctx)}", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Your iPhone's calls, texts and notifications on your Fold. Made for the Galaxy Z Fold 7.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { open(ctx, "$REPO_URL#readme") }) { Text("Setup guide") }
+                TextButton(onClick = { open(ctx, REPO_URL) }) { Text("GitHub") }
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Settings")
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 32.dp),
         ) {
-            Column(Modifier.widthIn(max = 720.dp).align(Alignment.CenterHorizontally)) {
-                SectionTitle("Connections")
-                DirectPanel(refresh)
-                androidx.compose.foundation.layout.Spacer(Modifier.padding(5.dp))
-                ServerPanel(refresh)
-
-                SectionTitle("Ring sync")
-                RingPanel(resumeTick + tick)
-
-                SectionTitle("Notifications")
-                NotificationPanel(refresh)
-
-                SectionTitle("Battery")
-                BatteryPanel(refresh)
-
-                SectionTitle("Notification history")
-                HistoryPanel()
-
-                SectionTitle("Permissions & battery")
-                PermissionsPanel(refresh)
-
-                if (Build.VERSION.SDK_INT >= 31) {
-                    SectionTitle("Appearance")
-                    Panel {
-                        SettingSwitch(
-                            "Colours from your wallpaper", "Material You. Off uses Tandem's green.",
-                            Prefs.dynamicColour(ctx),
-                        ) {
-                            Prefs.setDynamicColour(ctx, it)
-                            (ctx as? Activity)?.recreate()
-                        }
-                    }
-                }
-
-                SectionTitle("Updates")
-                UpdateCard()
-
-                SectionTitle("Help & diagnostics")
-                DiagnosticsPanel()
-
-                SectionTitle("About")
-                Panel {
-                    Text("Tandem ${Updater.currentName(ctx)}", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Your iPhone's calls, texts and notifications on your Fold. Made for the Galaxy Z Fold 7.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { open(ctx, "$REPO_URL#readme") }) { Text("Setup guide") }
-                        OutlinedButton(onClick = { open(ctx, REPO_URL) }) { Text("GitHub") }
-                    }
-                }
-            }
+            if (wide) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                Column(Modifier.weight(1f)) { left() }
+                Column(Modifier.weight(1f)) { right() }
+            } else Column(Modifier.widthIn(max = 720.dp).align(Alignment.CenterHorizontally)) { left(); right() }
         }
     }
 }
@@ -255,7 +279,7 @@ private fun ServerPanel(refresh: () -> Unit) {
                 singleLine = true, modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
+                TextButton(onClick = {
                     ctx.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.let { code = it.toString() }
                 }) { Text("Paste") }
                 Button(enabled = code.isNotBlank(), onClick = { save(code) }) { Text("Pair") }
@@ -420,8 +444,8 @@ private fun HistoryPanel() {
             style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(enabled = entries.isNotEmpty(), onClick = { exportTo.launch("tandem-notifications-$stamp.json") }) { Text("Export") }
-            OutlinedButton(onClick = { importFrom.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) { Text("Import") }
+            TextButton(enabled = entries.isNotEmpty(), onClick = { exportTo.launch("tandem-notifications-$stamp.json") }) { Text("Export") }
+            TextButton(onClick = { importFrom.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) { Text("Import") }
             Spacer(Modifier.weight(1f))
             TextButton(enabled = entries.isNotEmpty(), onClick = { confirmClear = true }) { Text("Clear", color = c.bad) }
         }
@@ -451,8 +475,8 @@ private fun QuietHours(refresh: () -> Unit) {
     if (on) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         val s = Prefs.quietStart(ctx)
         val e = Prefs.quietEnd(ctx)
-        OutlinedButton(onClick = { pick(s) { Prefs.setQuietTimes(ctx, it, e) } }) { Text("From ${fmt(s)}") }
-        OutlinedButton(onClick = { pick(e) { Prefs.setQuietTimes(ctx, s, it) } }) { Text("Until ${fmt(e)}") }
+        TextButton(onClick = { pick(s) { Prefs.setQuietTimes(ctx, it, e) } }) { Text("From ${fmt(s)}") }
+        TextButton(onClick = { pick(e) { Prefs.setQuietTimes(ctx, s, it) } }) { Text("Until ${fmt(e)}") }
         if (Prefs.inQuietHours(ctx)) StatusPill("On now", Health.GOOD)
     }
 }

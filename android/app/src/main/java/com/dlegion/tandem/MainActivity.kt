@@ -8,6 +8,22 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -21,10 +37,6 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -96,6 +108,7 @@ class MainActivity : ComponentActivity() {
         Dest(TAB_CALLS, "Calls", R.drawable.ic_call),
         Dest(TAB_TEXTS, "Texts", R.drawable.ic_bubble),
         Dest(TAB_ALERTS, "Alerts", R.drawable.ic_bell),
+        Dest(TAB_HEALTH, "Health", R.drawable.ic_heart),
         Dest(TAB_SETTINGS, "Settings", R.drawable.ic_settings),
     )
 
@@ -119,35 +132,22 @@ class MainActivity : ComponentActivity() {
             else -> 0
         }
 
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        val c = MaterialTheme.colorScheme
+        Surface(Modifier.fillMaxSize(), color = c.background) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val wide = maxWidth >= 600.dp
                 if (wide) {
+                    // Fold open: an iPad-style sidebar on the left, the screen on the right.
                     Row(Modifier.fillMaxSize().safeDrawingPadding()) {
-                        NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                            Spacer(Modifier.height(12.dp))
-                            Icon(painterResource(R.drawable.ic_tandem), "Tandem", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
-                            Spacer(Modifier.height(20.dp))
-                            dests.forEach { d ->
-                                NavigationRailItem(
-                                    selected = tab == d.tab, onClick = { tab = d.tab },
-                                    icon = { NavIcon(d, badge(d)) }, label = { Text(d.label) },
-                                )
-                            }
-                        }
+                        Sidebar(badge = ::badge)
+                        VerticalDivider(thickness = 0.5.dp, color = c.outlineVariant)
                         Box(Modifier.weight(1f).fillMaxSize()) { Content(wide = true) }
                     }
                 } else {
+                    // Folded: an iOS tab bar along the bottom.
                     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                         Box(Modifier.weight(1f)) { Content(wide = false) }
-                        NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                            dests.forEach { d ->
-                                NavigationBarItem(
-                                    selected = tab == d.tab, onClick = { tab = d.tab },
-                                    icon = { NavIcon(d, badge(d)) }, label = { Text(d.label) },
-                                )
-                            }
-                        }
+                        TabBar(badge = ::badge)
                     }
                 }
             }
@@ -155,9 +155,70 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun NavIcon(d: Dest, badge: Int) {
-        BadgedBox(badge = { if (badge > 0) Badge { Text(if (badge > 99) "99+" else "$badge") } }) {
-            Icon(painterResource(d.icon), contentDescription = d.label, modifier = Modifier.size(24.dp))
+    private fun TabBar(badge: (Dest) -> Int) {
+        val c = MaterialTheme.colorScheme
+        Column(Modifier.fillMaxWidth().background(c.surfaceContainerLow)) {
+            HorizontalDivider(thickness = 0.5.dp, color = c.outlineVariant)
+            Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+                dests.forEach { d ->
+                    val selected = tab == d.tab
+                    val tint = if (selected) c.primary else c.onSurfaceVariant
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight()
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { tab = d.tab },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        NavIcon(d, badge(d), tint)
+                        Text(d.label, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = tint, modifier = Modifier.padding(top = 2.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Sidebar(badge: (Dest) -> Int) {
+        val c = MaterialTheme.colorScheme
+        Column(
+            Modifier.width(250.dp).fillMaxHeight().background(c.surfaceContainerLow).padding(horizontal = 10.dp),
+        ) {
+            Row(Modifier.padding(start = 8.dp, top = 20.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_tandem), null, tint = c.primary, modifier = Modifier.size(28.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Tandem", style = MaterialTheme.typography.headlineMedium, color = c.onSurface)
+            }
+            dests.forEach { d ->
+                val selected = tab == d.tab
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 1.dp).clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) c.primary else Color.Transparent)
+                        .clickable { tab = d.tab }
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(painterResource(d.icon), null, tint = if (selected) Color.White else c.primary, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text(d.label, style = MaterialTheme.typography.bodyLarge, color = if (selected) Color.White else c.onSurface,
+                        modifier = Modifier.weight(1f))
+                    val n = badge(d)
+                    if (n > 0) Text(if (n > 99) "99+" else "$n", style = MaterialTheme.typography.bodyMedium,
+                        color = if (selected) Color.White else c.onSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            ConnectionSummaryColumn(Modifier.padding(start = 8.dp, bottom = 16.dp))
+        }
+    }
+
+    @Composable
+    private fun NavIcon(d: Dest, badge: Int, tint: Color) {
+        BadgedBox(badge = {
+            if (badge > 0) Badge(containerColor = MaterialTheme.colorScheme.bad, contentColor = Color.White) {
+                Text(if (badge > 99) "99+" else "$badge")
+            }
+        }) {
+            Icon(painterResource(d.icon), contentDescription = d.label, tint = tint, modifier = Modifier.size(25.dp))
         }
     }
 
@@ -165,8 +226,9 @@ class MainActivity : ComponentActivity() {
     private fun Content(wide: Boolean) {
         when (tab) {
             TAB_TEXTS -> TextsScreen(thread) { thread = it }
-            TAB_ALERTS -> AlertsScreen(onOpenSettings = { tab = TAB_SETTINGS })
-            TAB_SETTINGS -> SettingsScreen(resumeTick)
+            TAB_ALERTS -> AlertsScreen(onOpenSettings = { tab = TAB_SETTINGS }, wide = wide)
+            TAB_HEALTH -> HealthScreen(resumeTick, wide)
+            TAB_SETTINGS -> SettingsScreen(resumeTick, wide) { tab = TAB_HEALTH }
             else -> CallsScreen(
                 number = number,
                 onNumber = { number = it },
@@ -182,6 +244,7 @@ class MainActivity : ComponentActivity() {
         const val TAB_TEXTS = 1
         const val TAB_ALERTS = 2
         const val TAB_SETTINGS = 3
+        const val TAB_HEALTH = 4
         const val EXTRA_TAB = "tab"
         const val EXTRA_THREAD = "thread"
         const val EXTRA_UPDATE = "update"
