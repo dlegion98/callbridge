@@ -21,7 +21,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -43,14 +46,14 @@ val Red = Color(0xFFE5484D)
 
 enum class Health { GOOD, WAIT, OFF }
 
-/** A small coloured dot + label, e.g. "● Texts". */
+/** A small coloured dot + label in a capsule, e.g. "● Texts". */
 @Composable
 fun StatusPill(label: String, health: Health) {
     val c = MaterialTheme.colorScheme
-    val dot = when (health) { Health.GOOD -> c.good; Health.WAIT -> c.warn; Health.OFF -> c.outline }
-    Surface(shape = CircleShape, color = c.surfaceContainerHigh) {
+    val dot = when (health) { Health.GOOD -> c.good; Health.WAIT -> c.warn; Health.OFF -> c.onSurfaceVariant }
+    Surface(shape = CircleShape, color = c.surfaceContainer) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).background(dot, CircleShape))
+            Box(Modifier.size(7.dp).background(dot, CircleShape))
             Spacer(Modifier.width(6.dp))
             Text(label, style = MaterialTheme.typography.labelMedium, color = c.onSurface)
         }
@@ -80,23 +83,83 @@ fun ConnectionSummary(modifier: Modifier = Modifier) {
     }
 }
 
+/** iOS grouped-list header: small grey caps above a group. */
+/** The sidebar's version of [ConnectionSummary]: one status per line. */
+@Composable
+fun ConnectionSummaryColumn(modifier: Modifier = Modifier) {
+    val s by Hub.client.state.collectAsStateWithLifecycle()
+    val direct by Hub.direct.status.collectAsStateWithLifecycle()
+    val battery by Hub.direct.battery.collectAsStateWithLifecycle()
+    val c = MaterialTheme.colorScheme
+    val directUp = direct == DirectLink.Status.CONNECTED
+    val serverUp = s.link == Link.CONNECTED
+    @Composable fun line(label: String, h: Health) = Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(7.dp).background(when (h) { Health.GOOD -> c.good; Health.WAIT -> c.warn; Health.OFF -> c.onSurfaceVariant }, CircleShape))
+        Spacer(Modifier.width(8.dp))
+        Text(label, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+    }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        line(if (directUp) "iPhone nearby" + (battery?.let { " · $it%" } ?: "") else "iPhone not nearby",
+            if (directUp) Health.GOOD else Health.OFF)
+        line(if (serverUp) "Home server connected" else if (s.link == Link.PAUSED) "Home server paused" else "Home server offline",
+            if (serverUp) Health.GOOD else Health.OFF)
+    }
+}
+
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text.uppercase(), style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.primary, letterSpacing = 1.sp,
-        modifier = modifier.padding(start = 4.dp, top = 16.dp, bottom = 6.dp),
+        color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 0.3.sp,
+        modifier = modifier.padding(start = 16.dp, top = 24.dp, bottom = 7.dp),
     )
 }
 
-/** Rounded group of settings rows / content. */
+/** iOS grouped-list footer: small grey explanation under a group. */
+@Composable
+fun SectionFooter(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.padding(start = 16.dp, end = 16.dp, top = 7.dp),
+    )
+}
+
+/** An iOS inset grouped section: a rounded white (or dark grey) block on the grouped background. */
 @Composable
 fun Panel(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { content() } }
+        elevation = CardDefaults.cardElevation(0.dp),
+    ) { Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { content() } }
+}
+
+/** Hairline separator between rows in a group. */
+@Composable
+fun Separator(modifier: Modifier = Modifier) {
+    HorizontalDivider(modifier, thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+/** The rounded coloured square iOS puts in front of settings rows. */
+@Composable
+fun IconTile(icon: Int, color: Color, size: Int = 29) {
+    Box(Modifier.size(size.dp).clip(RoundedCornerShape((size * 0.24f).dp)).background(color), contentAlignment = Alignment.Center) {
+        Icon(painterResource(icon), null, tint = Color.White, modifier = Modifier.size((size * 0.62f).dp))
+    }
+}
+
+/** iOS switch: green when on, white thumb, no icon. */
+@Composable
+fun IosSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, enabled: Boolean = true) {
+    val c = MaterialTheme.colorScheme
+    Switch(
+        checked = checked, onCheckedChange = onCheckedChange, enabled = enabled,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color.White, checkedTrackColor = c.good, checkedBorderColor = Color.Transparent,
+            uncheckedThumbColor = Color.White, uncheckedTrackColor = c.surfaceContainerHighest, uncheckedBorderColor = Color.Transparent,
+        ),
+    )
 }
 
 @Composable
@@ -191,12 +254,12 @@ fun ScreenHeader(
     actions: @Composable () -> Unit = {},
     below: (@Composable () -> Unit)? = null,
 ) {
-    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f))
+    // iOS large title: 34 pt bold, left aligned, actions in the top-right corner.
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 8.dp)) {
+        Row(Modifier.fillMaxWidth().height(40.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
             actions()
         }
+        Text(title, style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onSurface)
         if (below != null) {
             Spacer(Modifier.height(8.dp))
             below()
@@ -212,7 +275,7 @@ fun SettingSwitch(title: String, subtitle: String?, checked: Boolean, enabled: B
             Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        androidx.compose.material3.Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
+        IosSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled)
     }
 }
 
@@ -224,7 +287,7 @@ fun SettingCheck(title: String, subtitle: String?, done: Boolean, action: String
             Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (done) Text("✓", color = MaterialTheme.colorScheme.good, style = MaterialTheme.typography.titleLarge)
+        if (done) Icon(painterResource(R.drawable.ic_check), "Done", tint = MaterialTheme.colorScheme.good, modifier = Modifier.size(22.dp))
         else FilledTonalButton(onClick = onClick) { Text(action) }
     }
 }

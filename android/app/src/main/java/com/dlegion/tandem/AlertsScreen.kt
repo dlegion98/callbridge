@@ -2,6 +2,9 @@
 
 package com.dlegion.tandem
 
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -54,7 +57,7 @@ import kotlinx.coroutines.delay
 
 /** Notifications on the iPhone right now (with their buttons), music controls, and history. */
 @Composable
-fun AlertsScreen(onOpenSettings: () -> Unit) {
+fun AlertsScreen(onOpenSettings: () -> Unit, wide: Boolean = false) {
     val ctx = LocalContext.current
     val serverItems by Hub.client.notifications.collectAsStateWithLifecycle()
     val directItems by Hub.direct.notifications.collectAsStateWithLifecycle()
@@ -78,15 +81,15 @@ fun AlertsScreen(onOpenSettings: () -> Unit) {
         ScreenHeader(
             "Alerts",
             actions = {
-                if (!showHistory && clearable.isNotEmpty()) TextButton(onClick = {
+                if ((!showHistory || wide) && clearable.isNotEmpty()) TextButton(onClick = {
                     clearable.forEach { Hub.act(it.uid, positive = false, direct = it.direct) }
                 }) { Text("Clear all") }
-                if (showHistory && history.isNotEmpty()) TextButton(onClick = { NotificationHistory.clear() }) { Text("Clear history") }
+                if ((showHistory || wide) && history.isNotEmpty()) TextButton(onClick = { NotificationHistory.clear() }) { Text("Clear history") }
             },
             below = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilterChip(selected = !showHistory, onClick = { showHistory = false }, label = { Text("On iPhone now") })
-                    FilterChip(
+                    if (!wide) FilterChip(selected = !showHistory, onClick = { showHistory = false }, label = { Text("On iPhone now") })
+                    if (!wide) FilterChip(
                         selected = showHistory, onClick = { showHistory = true }, label = { Text("History") },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_history), null, Modifier.size(18.dp)) },
                     )
@@ -103,7 +106,7 @@ fun AlertsScreen(onOpenSettings: () -> Unit) {
             },
         )
 
-        if (showHistory) {
+        val historyPane: @Composable () -> Unit = {
             val shown = if (query.isBlank()) history else history.filter {
                 it.appName.contains(query, true) || it.title.contains(query, true) || it.message.contains(query, true)
             }
@@ -131,7 +134,9 @@ fun AlertsScreen(onOpenSettings: () -> Unit) {
             ) {
                 items(shown) { n -> AlertCard(n, live = false, canMute = false, onMute = {}) }
             }
-        } else when {
+        }
+        val livePane: @Composable () -> Unit = {
+            when {
             !linkUp && visible.isEmpty() -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 EmptyState(
                     R.drawable.ic_bell, "Your iPhone isn't connected",
@@ -157,7 +162,14 @@ fun AlertsScreen(onOpenSettings: () -> Unit) {
                     }
                 }
             }
+                    }
         }
+        // Fold open: what's on the iPhone now and the history side by side.
+        if (wide) Row(Modifier.fillMaxSize()) {
+            Column(Modifier.weight(1f).fillMaxHeight()) { SectionTitle("On iPhone now"); livePane() }
+            VerticalDivider(thickness = 0.5.dp, color = c.outlineVariant)
+            Column(Modifier.weight(1f).fillMaxHeight()) { SectionTitle("History"); historyPane() }
+        } else if (showHistory) historyPane() else livePane()
     }
 }
 
@@ -182,27 +194,28 @@ private fun AlertCard(n: IosNotification, live: Boolean, canMute: Boolean, onMut
     Card(
         onClick = { AppMatch.open(ctx, n) },
         modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = if (n.isCall) c.primaryContainer else c.surfaceContainer),
+        elevation = CardDefaults.cardElevation(0.dp),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AppIcon(n, 28)
-                Spacer(Modifier.width(10.dp))
-                Text(n.appName, style = MaterialTheme.typography.labelLarge, color = c.primary, modifier = Modifier.weight(1f))
+                AppIcon(n, 22)
+                Spacer(Modifier.width(8.dp))
+                Text(n.appName.uppercase(), style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant, modifier = Modifier.weight(1f))
                 Text(shortTime(n.time), style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
             }
-            if (n.title.isNotBlank()) Text(n.title, style = MaterialTheme.typography.titleMedium, color = c.onSurface)
+            if (n.title.isNotBlank()) Text(n.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = c.onSurface)
             if (n.subtitle.isNotBlank()) Text(n.subtitle, style = MaterialTheme.typography.bodyMedium, color = c.onSurface)
-            if (n.message.isNotBlank()) Text(n.message, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant,
+            if (n.message.isNotBlank()) Text(n.message, style = MaterialTheme.typography.bodyMedium, color = c.onSurface,
                 maxLines = 6, overflow = TextOverflow.Ellipsis)
             Row(
                 Modifier.padding(top = 6.dp).fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (live && n.positive.isNotBlank()) FilledTonalButton(onClick = { Hub.act(n.uid, true, n.direct) }) { Text(n.positive) }
-                if (live && n.negative.isNotBlank()) FilledTonalButton(onClick = { Hub.act(n.uid, false, n.direct) }) { Text(n.negative) }
+                if (live && n.positive.isNotBlank()) TextButton(onClick = { Hub.act(n.uid, true, n.direct) }) { Text(n.positive) }
+                if (live && n.negative.isNotBlank()) TextButton(onClick = { Hub.act(n.uid, false, n.direct) }) { Text(n.negative) }
                 Spacer(Modifier.weight(1f))
                 if (canMute && !n.isCall) TextButton(onClick = onMute) { Text("Mute", color = c.onSurfaceVariant) }
                 TextButton(onClick = { AppMatch.open(ctx, n) }) {
