@@ -64,7 +64,9 @@ object RingSync {
         CORE_TYPES.map { HealthPermission.getReadPermission(it) }.toSet() +
             (CORE_TYPES - HeartRateVariabilityRmssdRecord::class).map { HealthPermission.getWritePermission(it) }
 
-    private val RING = Device(type = Device.TYPE_RING)
+    private val RING = Device(manufacturer = "RingConn", model = "Gen 2", type = Device.TYPE_RING)
+    /** Bumped when the way records are written changes; older ones are then cleared and rewritten once. */
+    private const val FORMAT = 2
     private const val CHUNK = 300   // records per message, well under the server's frame limit
 
     private val _status = MutableStateFlow("")
@@ -235,10 +237,23 @@ object RingSync {
 
         suspend fun run(): SyncReport {
             val granted = hc.permissionController.getGrantedPermissions()
+            if (prefs.getInt("format", 1) < FORMAT) rebuild(granted)
             if (ringPkg.isBlank()) ringPkg = findRingConn(granted).orEmpty()
             val sent = if (ringPkg.isNotBlank()) export(granted) else emptyMap()
             val got = import(granted)
             return SyncReport(route = routeName(link.host), sent = sent, received = got, ringHere = ringPkg.isNotBlank())
+        }
+
+        /** Deletes only records Tandem wrote (Health Connect never lets an app touch others'), then re-pulls them all. */
+        private suspend fun rebuild(granted: Set<String>) {
+            for (t in WRITE_TYPES) if (HealthPermission.getWritePermission(t) in granted) {
+                runCatching { hc.deleteRecords(t, TimeRangeFilter.after(Instant.EPOCH)) }
+                    .onFailure { Log.w(TAG, "rebuild: couldn't clear ${t.simpleName}", it) }
+            }
+            File(ctx.filesDir, "ring_sleep.json").delete()
+            File(ctx.filesDir, "ring_hr.json").delete()
+            prefs.edit().putLong("cursor", 0).putInt("format", FORMAT).apply()
+            Log.i(TAG, "rebuilt Health Connect records in format $FORMAT")
         }
 
         /** RingConn's package, found from whoever wrote heart rate or sleep in the last month. */
@@ -336,49 +351,51 @@ object RingSync {
             val version = System.currentTimeMillis()
             fun meta(uid: String) = Metadata.autoRecorded(device = RING, clientRecordId = "ring:$uid", clientRecordVersion = version)
             fun inst(ms: Long) = Instant.ofEpochMilli(ms)
+            val zone = ZoneId.systemDefault()
+            fun off(ms: Long) = zone.rules.getOffset(inst(ms))
 
             val out = mutableListOf<Record>()
             val sleepTouched = mutableSetOf<String>()
+            val hrTouched = mutableSetOf<String>()
             for (r in recs) {
                 val uid = r.getString("uid")
                 val start = r.getLong("start_ms")
                 val end = r.getLong("end_ms")
                 val v = if (r.has("value") && !r.isNull("value")) r.getDouble("value") else null
                 when (r.getString("type")) {
-                    "heart_rate" -> if (v != null) {
-                        out += HeartRateRecord(
-                            startTime = inst(start), startZoneOffset = null, endTime = inst(start).plusSeconds(1), endZoneOffset = null,
-                            samples = listOf(HeartRateRecord.Sample(time = inst(start), beatsPerMinute = v.toLong())), metadata = meta(uid))
+                    "heart_rate" -> if (v != null && v in 20.0..300.0) {
+                        val hour = (start / 3_600_000L).toString()
+                        hrCache.put(hour, r); hrTouched += hour
                     }
                     "resting_heart_rate" -> if (v != null) {
-                        out += RestingHeartRateRecord(time = inst(start), zoneOffset = null, beatsPerMinute = v.toLong(), metadata = meta(uid))
+                        out += RestingHeartRateRecord(time = inst(start), zoneOffset = off(start), beatsPerMinute = v.toLong(), metadata = meta(uid))
                     }
                     "spo2" -> if (v != null) {
-                        out += OxygenSaturationRecord(time = inst(start), zoneOffset = null, percentage = Percentage(v), metadata = meta(uid))
+                        out += OxygenSaturationRecord(time = inst(start), zoneOffset = off(start), percentage = Percentage(v), metadata = meta(uid))
                     }
                     "respiratory_rate" -> if (v != null) {
-                        out += RespiratoryRateRecord(time = inst(start), zoneOffset = null, rate = v, metadata = meta(uid))
+                        out += RespiratoryRateRecord(time = inst(start), zoneOffset = off(start), rate = v, metadata = meta(uid))
                     }
                     "steps" -> if (v != null && v >= 1 && end > start) {
-                        out += StepsRecord(startTime = inst(start), startZoneOffset = null, endTime = inst(end), endZoneOffset = null,
+                        out += StepsRecord(startTime = inst(start), startZoneOffset = off(start), endTime = inst(end), endZoneOffset = off(end),
                             count = v.toLong(), metadata = meta(uid))
                     }
                     "active_energy" -> if (v != null && end > start) {
-                        out += ActiveCaloriesBurnedRecord(startTime = inst(start), startZoneOffset = null, endTime = inst(end),
-                            endZoneOffset = null, energy = Energy.kilocalories(v), metadata = meta(uid))
+                        out += ActiveCaloriesBurnedRecord(startTime = inst(start), startZoneOffset = off(start), endTime = inst(end),
+                            endZoneOffset = off(end), energy = Energy.kilocalories(v), metadata = meta(uid))
                     }
                     "distance" -> if (v != null && end > start) {
-                        out += DistanceRecord(startTime = inst(start), startZoneOffset = null, endTime = inst(end),
-                            endZoneOffset = null, distance = Length.meters(v), metadata = meta(uid))
+                        out += DistanceRecord(startTime = inst(start), startZoneOffset = off(start), endTime = inst(end),
+                            endZoneOffset = off(end), distance = Length.meters(v), metadata = meta(uid))
                     }
                     "body_temperature" -> if (v != null) {
-                        out += BodyTemperatureRecord(time = inst(start), zoneOffset = null, temperature = Temperature.celsius(v),
+                        out += BodyTemperatureRecord(time = inst(start), zoneOffset = off(start), temperature = Temperature.celsius(v),
                             measurementLocation = BodyTemperatureMeasurementLocation.MEASUREMENT_LOCATION_FINGER, metadata = meta(uid))
                     }
                     "workout" -> if (end > start) {
                         val activity = r.optString("stage", "other")
-                        out += ExerciseSessionRecord(startTime = inst(start), startZoneOffset = null, endTime = inst(end),
-                            endZoneOffset = null, metadata = meta(uid), exerciseType = exerciseType(activity),
+                        out += ExerciseSessionRecord(startTime = inst(start), startZoneOffset = off(start), endTime = inst(end),
+                            endZoneOffset = off(end), metadata = meta(uid), exerciseType = exerciseType(activity),
                             title = activity.replaceFirstChar { it.uppercase() })
                     }
                     "sleep_stage" -> r.optString("session").takeIf { it.isNotEmpty() }?.let { s ->
@@ -387,10 +404,24 @@ object RingSync {
                     // hrv_sdnn has no Health Connect equivalent; skipped on purpose.
                 }
             }
+            for (hour in hrTouched) {
+                val samples = hrCache.stages(hour).sortedBy { it.getLong("start_ms") }.distinctBy { it.getLong("start_ms") }
+                if (samples.isEmpty()) continue
+                val first = samples.first().getLong("start_ms")
+                val last = maxOf(samples.last().getLong("start_ms"), first + 1000)
+                out += HeartRateRecord(
+                    startTime = inst(first), startZoneOffset = off(first), endTime = inst(last), endZoneOffset = off(last),
+                    samples = samples.map { HeartRateRecord.Sample(time = inst(it.getLong("start_ms")), beatsPerMinute = it.getDouble("value").toLong()) },
+                    metadata = meta("hr:$hour"))
+            }
+            hrCache.save()
             // A night is one Health Connect session holding all its stages, rebuilt from every stage seen.
             for (session in sleepTouched) {
-                val stages = sleepCache.stages(session).sortedBy { it.getLong("start_ms") }
-                if (stages.isEmpty()) continue
+                val all = sleepCache.stages(session).sortedBy { it.getLong("start_ms") }
+                if (all.isEmpty()) continue
+                // Use the detailed stages when there are any; "in bed" and plain "asleep" only fill in otherwise.
+                val detailed = all.filter { it.getString("stage") in setOf("light", "deep", "rem", "awake") }
+                val stages = detailed.ifEmpty { all.filter { it.getString("stage") != "in_bed" }.ifEmpty { all } }
                 var lastEnd = Long.MIN_VALUE
                 val hcStages = stages.mapNotNull { s ->
                     val st = maxOf(s.getLong("start_ms"), lastEnd)   // clip overlaps
@@ -399,10 +430,12 @@ object RingSync {
                     lastEnd = en
                     SleepSessionRecord.Stage(startTime = inst(st), endTime = inst(en), stage = stageToHc(s.getString("stage")))
                 }
+                if (hcStages.isEmpty()) continue
+                val sStart = hcStages.first().startTime.toEpochMilli()
+                val sEnd = hcStages.maxOf { it.endTime.toEpochMilli() }
                 out += SleepSessionRecord(
-                    startTime = inst(stages.first().getLong("start_ms")), startZoneOffset = null,
-                    endTime = inst(stages.maxOf { it.getLong("end_ms") }), endZoneOffset = null,
-                    metadata = meta("sleep:$session"), title = "RingConn (from iPhone)", stages = hcStages)
+                    startTime = inst(sStart), startZoneOffset = off(sStart), endTime = inst(sEnd), endZoneOffset = off(sEnd),
+                    metadata = meta("sleep:$session"), title = "RingConn", stages = hcStages)
             }
             sleepCache.save()
             out.filter { HealthPermission.getWritePermission(it::class) in granted }
@@ -422,6 +455,7 @@ object RingSync {
         }
 
         private val sleepCache by lazy { SleepCache(File(ctx.filesDir, "ring_sleep.json")) }
+        private val hrCache by lazy { SleepCache(File(ctx.filesDir, "ring_hr.json")) }
     }
 
     fun activityName(t: Int) = when (t) {

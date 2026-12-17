@@ -406,8 +406,9 @@ private fun SamsungHealthHelp() {
     SectionTitle("Samsung Health")
     Panel {
         Text(
-            "Samsung Health › Settings › Health Connect, then let Samsung Health read steps, heart rate, sleep, blood oxygen " +
-                "and exercise. It doesn't import resting heart rate, breathing rate, HRV or temperature from other apps.",
+            "Samsung Health picks up sleep, heart rate, blood oxygen and workouts when you open it or pull down on its home screen. " +
+                "Its step count only uses this phone and Galaxy wearables, so the ring's steps stay in Health Connect. " +
+                "It doesn't take resting heart rate, breathing rate, HRV or temperature from other apps.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Separator()
