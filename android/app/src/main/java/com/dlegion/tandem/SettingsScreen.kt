@@ -5,6 +5,19 @@ package com.dlegion.tandem
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.BoxWithConstraints
 import android.Manifest
 import android.app.Activity
 import android.app.NotificationManager
@@ -77,92 +90,208 @@ fun rememberDirectModeEnabler(onChanged: (Boolean) -> Unit = {}): (Boolean) -> U
     }
 }
 
+private enum class Page(val title: String) {
+    DIRECT("Direct to iPhone"), SERVER("Home server"), NOTIFICATIONS("Notifications"), HISTORY("Notification history"),
+    BATTERY("Battery"), PERMISSIONS("Permissions"), APPEARANCE("Appearance"), UPDATES("Updates"), HELP("Help & diagnostics"),
+}
+
+private fun missingPermissions(ctx: Context): Int {
+    val nm = ctx.getSystemService(NotificationManager::class.java)
+    return listOf(
+        Build.VERSION.SDK_INT < 33 || granted(ctx, Manifest.permission.POST_NOTIFICATIONS),
+        Build.VERSION.SDK_INT < 31 || Hub.direct.hasPermissions(),
+        granted(ctx, Manifest.permission.READ_CONTACTS),
+        granted(ctx, Manifest.permission.RECORD_AUDIO),
+        Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent(),
+        ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName),
+    ).count { !it }
+}
+
+/** iPhone-style Settings: a short list of rows, each opening its own page. Fold open: list left, page right. */
 @Composable
 fun SettingsScreen(resumeTick: Int, wide: Boolean = false, onOpenHealth: () -> Unit = {}) {
-    val ctx = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
-    @Suppress("UNUSED_VARIABLE") val t = resumeTick + tick
+    val key = resumeTick + tick
     val refresh: () -> Unit = { tick++ }
+    var page by remember { mutableStateOf<Page?>(null) }
 
-    // Two columns when the Fold is open: connections and alerts on the left, the rest on the right.
-    val left: @Composable () -> Unit = {
-        SectionTitle("Connections")
-        DirectPanel(refresh)
-        androidx.compose.foundation.layout.Spacer(Modifier.padding(5.dp))
-        ServerPanel(refresh)
-
-        SectionTitle("Ring sync")
-        Panel {
-            Row(
-                Modifier.fillMaxWidth().clickable(onClick = onOpenHealth),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconTile(R.drawable.ic_heart, MaterialTheme.colorScheme.iosPink)
-                androidx.compose.foundation.layout.Spacer(Modifier.padding(6.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Health", style = MaterialTheme.typography.bodyLarge)
-                    Text(RingSync.status.value.ifEmpty { "RingConn data on both phones" },
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                }
-                Icon(painterResource(R.drawable.ic_chevron), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+    // Split into list + page only when there's room beside the app's sidebar.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    if (wide && maxWidth >= 640.dp) Row(Modifier.fillMaxSize()) {
+        val shown = page ?: Page.DIRECT
+        Column(Modifier.width(320.dp).fillMaxHeight()) {
+            ScreenHeader("Settings")
+            SettingsList(key, shown, onOpenHealth) { page = it }
         }
-
-        SectionTitle("Notifications")
-        NotificationPanel(refresh)
-
-        SectionTitle("Notification history")
-        HistoryPanel()
-    }
-    val right: @Composable () -> Unit = {
-        SectionTitle("Battery")
-        BatteryPanel(refresh)
-
-        SectionTitle("Permissions & battery")
-        PermissionsPanel(refresh)
-
-        if (Build.VERSION.SDK_INT >= 31) {
-            SectionTitle("Appearance")
-            Panel {
-                SettingSwitch(
-                    "Colours from your wallpaper", "Material You. Off uses Tandem's iPhone-style colours.",
-                    Prefs.dynamicColour(ctx),
-                ) {
-                    Prefs.setDynamicColour(ctx, it)
-                    (ctx as? Activity)?.recreate()
-                }
-            }
-        }
-
-        SectionTitle("Updates")
-        UpdateCard()
-
-        SectionTitle("Help & diagnostics")
-        DiagnosticsPanel()
-
-        SectionTitle("About")
-        Panel {
-            Text("Tandem ${Updater.currentName(ctx)}", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Your iPhone's calls, texts and notifications on your Fold. Made for the Galaxy Z Fold 7.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { open(ctx, "$REPO_URL#readme") }) { Text("Setup guide") }
-                TextButton(onClick = { open(ctx, REPO_URL) }) { Text("GitHub") }
-            }
+        VerticalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        Box(Modifier.weight(1f).fillMaxHeight()) { SettingsPage(shown, null, refresh) }
+    } else {
+        val p = page
+        if (p == null) Column(Modifier.fillMaxSize()) {
+            ScreenHeader("Settings")
+            SettingsList(key, null, onOpenHealth) { page = it }
+        } else {
+            BackHandler { page = null }
+            SettingsPage(p, { page = null }, refresh)
         }
     }
+    }
+}
 
+@Composable
+private fun SettingsList(key: Int, selected: Page?, onOpenHealth: () -> Unit, onOpen: (Page) -> Unit) {
+    val ctx = LocalContext.current
+    val c = MaterialTheme.colorScheme
+    val s by Hub.client.state.collectAsStateWithLifecycle()
+    val direct by Hub.direct.status.collectAsStateWithLifecycle()
+    val update by Updater.state.collectAsStateWithLifecycle()
+    val history by NotificationHistory.entries.collectAsStateWithLifecycle()
+    @Suppress("UNUSED_VARIABLE") val k = key
+    val missing = missingPermissions(ctx)
+
+    @Composable
+    fun row(p: Page, icon: Int, colour: Color, value: String = "", valueColour: Color = c.onSurfaceVariant, last: Boolean = false) =
+        NavRow(icon, colour, p.title, value, valueColour, selected == p, last) { onOpen(p) }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 32.dp),
+    ) {
+        Column(Modifier.widthIn(max = 720.dp).align(Alignment.CenterHorizontally)) {
+            // Like the Apple ID card at the top of iPhone Settings.
+            Group {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconTile(R.drawable.ic_tandem, c.primary, size = 56)
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text("Tandem", style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(2.dp))
+                        ConnectionSummaryColumn()
+                    }
+                }
+            }
+            Spacer(Modifier.height(28.dp))
+
+            Group {
+                row(Page.DIRECT, R.drawable.ic_bluetooth, c.primary,
+                    if (!Prefs.directMode(ctx)) "Off" else when (direct) {
+                        DirectLink.Status.CONNECTED -> "Connected"
+                        DirectLink.Status.BLUETOOTH_OFF, DirectLink.Status.NEEDS_PERMISSION -> "Needs attention"
+                        else -> "Waiting"
+                    })
+                row(Page.SERVER, R.drawable.ic_server, c.iosIndigo,
+                    when (s.link) {
+                        Link.CONNECTED -> "Connected"; Link.CONNECTING -> "Connecting"
+                        Link.PAUSED -> "Paused"; Link.NOT_PAIRED -> "Not paired"
+                    })
+                NavRow(R.drawable.ic_heart, c.iosPink, "Health", "", c.onSurfaceVariant, false, last = true, onClick = onOpenHealth)
+            }
+            Spacer(Modifier.height(28.dp))
+
+            Group {
+                row(Page.NOTIFICATIONS, R.drawable.ic_bell, c.bad, if (Prefs.mirrorNotifications(ctx)) "On" else "Off")
+                row(Page.HISTORY, R.drawable.ic_history, c.iosTeal, if (history.isEmpty()) "" else "${history.size}")
+                row(Page.BATTERY, R.drawable.ic_battery, c.good, Power.mode().label, last = true)
+            }
+            Spacer(Modifier.height(28.dp))
+
+            Group {
+                row(Page.PERMISSIONS, R.drawable.ic_lock, c.onSurfaceVariant,
+                    if (missing == 0) "" else "$missing to allow", if (missing == 0) c.onSurfaceVariant else c.bad,
+                    last = Build.VERSION.SDK_INT < 31)
+                if (Build.VERSION.SDK_INT >= 31)
+                    row(Page.APPEARANCE, R.drawable.ic_moon, c.iosPurple, if (Prefs.dynamicColour(ctx)) "Wallpaper" else "iPhone", last = true)
+            }
+            Spacer(Modifier.height(28.dp))
+
+            Group {
+                row(Page.UPDATES, R.drawable.ic_sync, c.primary,
+                    if (update is Updater.State.Available) "Available" else "", if (update is Updater.State.Available) c.bad else c.onSurfaceVariant)
+                row(Page.HELP, R.drawable.ic_info, c.onSurfaceVariant, last = true)
+            }
+
+            Column(Modifier.fillMaxWidth().padding(top = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Tandem ${Updater.currentName(ctx)}", style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+                Row {
+                    TextButton(onClick = { open(ctx, "$REPO_URL#readme") }) { Text("Setup guide") }
+                    TextButton(onClick = { open(ctx, REPO_URL) }) { Text("GitHub") }
+                }
+            }
+        }
+    }
+}
+
+/** An iOS grouped section with no inner padding, for full-width rows. */
+@Composable
+private fun Group(content: @Composable () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        elevation = CardDefaults.cardElevation(0.dp),
+    ) { Column { content() } }
+}
+
+/** iOS settings row: coloured icon, title, grey value, chevron. */
+@Composable
+private fun NavRow(
+    icon: Int, colour: Color, title: String, value: String, valueColour: Color,
+    selected: Boolean, last: Boolean = false, onClick: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().background(if (selected) c.primary else Color.Transparent).clickable(onClick = onClick)) {
+        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconTile(icon, colour)
+            Spacer(Modifier.width(14.dp))
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = if (selected) Color.White else c.onSurface,
+                modifier = Modifier.weight(1f), maxLines = 1)
+            if (value.isNotEmpty()) Text(value, style = MaterialTheme.typography.bodyLarge,
+                color = if (selected) Color.White.copy(alpha = 0.8f) else valueColour, maxLines = 1)
+            Spacer(Modifier.width(6.dp))
+            Icon(painterResource(R.drawable.ic_chevron), null,
+                tint = if (selected) Color.White else c.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(16.dp))
+        }
+        if (!last && !selected) Separator(Modifier.padding(start = 59.dp))
+    }
+}
+
+/** One settings page: "‹ Settings" back link when folded, large title, its options. */
+@Composable
+private fun SettingsPage(page: Page, onBack: (() -> Unit)?, refresh: () -> Unit) {
+    val ctx = LocalContext.current
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader("Settings")
+        Column(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)) {
+            Row(Modifier.height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (onBack != null) TextButton(onClick = onBack) {
+                    Icon(painterResource(R.drawable.ic_back), null, modifier = Modifier.size(20.dp))
+                    Text("Settings", style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+            Text(page.title, style = MaterialTheme.typography.displaySmall, modifier = Modifier.padding(start = 12.dp))
+        }
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 32.dp),
         ) {
-            if (wide) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                Column(Modifier.weight(1f)) { left() }
-                Column(Modifier.weight(1f)) { right() }
-            } else Column(Modifier.widthIn(max = 720.dp).align(Alignment.CenterHorizontally)) { left(); right() }
+            Column(Modifier.widthIn(max = 720.dp).align(Alignment.CenterHorizontally)) {
+                Spacer(Modifier.height(12.dp))
+                when (page) {
+                    Page.DIRECT -> DirectPanel(refresh)
+                    Page.SERVER -> ServerPanel(refresh)
+                    Page.NOTIFICATIONS -> NotificationPanel(refresh)
+                    Page.HISTORY -> HistoryPanel()
+                    Page.BATTERY -> BatteryPanel(refresh)
+                    Page.PERMISSIONS -> PermissionsPanel(refresh)
+                    Page.APPEARANCE -> {
+                        Panel {
+                            SettingSwitch("Colours from your wallpaper", null, Prefs.dynamicColour(ctx)) {
+                                Prefs.setDynamicColour(ctx, it)
+                                (ctx as? Activity)?.recreate()
+                            }
+                        }
+                        SectionFooter("Off uses Tandem's iPhone-style colours.")
+                    }
+                    Page.UPDATES -> UpdateCard()
+                    Page.HELP -> DiagnosticsPanel()
+                }
+            }
         }
     }
 }
@@ -179,11 +308,7 @@ private fun DirectPanel(refresh: () -> Unit) {
     val enable = rememberDirectModeEnabler { refresh() }
     val c = MaterialTheme.colorScheme
     Panel {
-        SettingSwitch(
-            "Connect directly to my iPhone",
-            "For when both phones are with you. Bluetooth only, no Wi-Fi or server.",
-            on,
-        ) { on = it; enable(it) }
+        SettingSwitch("Connect directly to my iPhone", null, on) { on = it; enable(it) }
         if (on) {
             val (text, colour) = when (status) {
                 DirectLink.Status.CONNECTED -> "Connected to ${phone ?: "your iPhone"}" to c.good
@@ -201,15 +326,11 @@ private fun DirectPanel(refresh: () -> Unit) {
                         "When asked, allow it to receive your notifications.",
                     style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
                 )
-                DirectLink.Status.CONNECTED -> Text(
-                    "Calls ring here with Answer and Decline; the call audio stays on the iPhone or its earbuds. " +
-                        "Texts arrive as notifications.",
-                    style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
-                )
                 else -> {}
             }
         }
     }
+    SectionFooter("For when both phones are with you. Uses Bluetooth only. Calls ring here; the call audio stays on the iPhone.")
 }
 
 @Composable
@@ -236,12 +357,6 @@ private fun ServerPanel(refresh: () -> Unit) {
     }
 
     Panel {
-        Text("Home server", style = MaterialTheme.typography.bodyLarge)
-        Text(
-            "For when your iPhone stays at home. Works from anywhere over Tailscale, and adds call audio, " +
-                "calling out and replying to texts.",
-            style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
-        )
         if (paired) {
             val (text, colour) = when (s.link) {
                 Link.CONNECTED -> "Connected via ${s.host}" to c.good
@@ -286,6 +401,7 @@ private fun ServerPanel(refresh: () -> Unit) {
             }
         }
     }
+    SectionFooter("For when your iPhone stays at home. Works from anywhere over Tailscale, and adds call audio, calling out and text replies.")
 }
 
 /** iPhone apps seen recently that are also on the Fold: skipped, or shown anyway. */
@@ -302,8 +418,8 @@ private fun SkippedApps(refresh: () -> Unit) {
             .sortedBy { it.appName.lowercase() }
     }
     if (apps.isEmpty()) return
-    Text("Also on this Fold", style = MaterialTheme.typography.labelLarge)
     apps.forEach { n ->
+        Separator()
         val shown = n.app in always
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -325,46 +441,36 @@ private fun NotificationPanel(refresh: () -> Unit) {
     val ctx = LocalContext.current
     val items = Hub.currentNotifications()
     val muted = Prefs.mutedApps(ctx)
+    val reset = { Hub.mirror.onNotificationsReset(emptyList()); refresh() }
     Panel {
-        SettingSwitch("Show iPhone notifications here", "Calls still ring when this is off.", Prefs.mirrorNotifications(ctx)) {
-            Prefs.setMirrorNotifications(ctx, it)
-            Hub.mirror.onNotificationsReset(emptyList())
-            refresh()
-        }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        SettingSwitch(
-            "Skip apps that are also on this Fold",
-            "If an app is installed on both phones, the Fold's own copy already notifies you, so the iPhone's isn't shown too.",
-            Prefs.skipAppsOnFold(ctx),
-        ) {
-            Prefs.setSkipAppsOnFold(ctx, it)
-            Hub.mirror.onNotificationsReset(emptyList())
-            refresh()
-        }
+        SettingSwitch("Show iPhone notifications", null, Prefs.mirrorNotifications(ctx)) { Prefs.setMirrorNotifications(ctx, it); reset() }
+    }
+    SectionFooter("Calls still ring when this is off.")
+
+    Spacer(Modifier.height(24.dp))
+    Panel {
+        SettingSwitch("Skip apps also on this Fold", null, Prefs.skipAppsOnFold(ctx)) { Prefs.setSkipAppsOnFold(ctx, it); reset() }
         if (Prefs.skipAppsOnFold(ctx)) SkippedApps(refresh)
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        QuietHours(refresh)
-        if (muted.isNotEmpty()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("Muted apps", style = MaterialTheme.typography.labelLarge)
-            muted.sorted().forEach { app ->
-                val name = items.firstOrNull { it.app == app }?.appName ?: app.substringAfterLast('.')
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(name, modifier = Modifier.weight(1f))
-                    TextButton(onClick = {
-                        Prefs.setMuted(ctx, app, false)
-                        Hub.mirror.onNotificationsReset(emptyList())
-                        refresh()
-                    }) { Text("Unmute") }
-                }
+    }
+    SectionFooter("The Fold's own copy of the app already notifies you.")
+
+    SectionTitle("Quiet hours")
+    Panel { QuietHours(refresh) }
+    SectionFooter("Notifications and texts arrive silently. Calls still ring.")
+
+    SectionTitle("Muted apps")
+    Panel {
+        if (muted.isEmpty()) Text("None", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        muted.sorted().forEachIndexed { i, app ->
+            if (i > 0) Separator()
+            val name = items.firstOrNull { it.app == app }?.appName ?: app.substringAfterLast('.')
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(name, modifier = Modifier.weight(1f))
+                TextButton(onClick = { Prefs.setMuted(ctx, app, false); reset() }) { Text("Unmute") }
             }
-        } else {
-            Text(
-                "To mute an app, tap Mute on one of its notifications in Alerts.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
+    SectionFooter("To mute an app, tap Mute on one of its notifications in Alerts.")
 }
 
 @Composable
@@ -375,7 +481,6 @@ private fun BatteryPanel(refresh: () -> Unit) {
     var pause by remember { mutableStateOf(Power.pauseServerWhenNearby()) }
     val c = MaterialTheme.colorScheme
     Panel {
-        Text("Battery use", style = MaterialTheme.typography.bodyLarge)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Power.Mode.entries.forEach { m ->
                 FilterChip(selected = mode == m, onClick = { mode = m; Power.setMode(m); refresh() }, label = { Text(m.label) })
@@ -391,19 +496,17 @@ private fun BatteryPanel(refresh: () -> Unit) {
             style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
         )
         if (saving) StatusPill("Battery saver active", Health.GOOD)
-        HorizontalDivider(color = c.outlineVariant)
-        SettingSwitch(
-            "Pause home server when iPhone is nearby",
-            "While the iPhone is connected directly it's with you, so the server can't reach it. Pausing saves the most battery; " +
-                "turn off if you want server call audio and text replies at home.",
-            pause,
-        ) {
+    }
+    SectionTitle("Home server")
+    Panel {
+        SettingSwitch("Pause when iPhone is nearby", null, pause) {
             pause = it
             Power.setPauseServerWhenNearby(it)
             if (!it) Hub.client.setPaused(false)
             else if (Hub.direct.connected) Hub.client.setPaused(true)
         }
     }
+    SectionFooter("Saves the most battery. Turn off if you want server call audio and text replies at home.")
 }
 
 @Composable
@@ -424,8 +527,9 @@ private fun HistoryPanel() {
         Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
     }
     val c = MaterialTheme.colorScheme
+    Text("KEEP NOTIFICATIONS FOR", style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant,
+        modifier = Modifier.padding(start = 16.dp, bottom = 7.dp))
     Panel {
-        Text("Keep iPhone notifications for", style = MaterialTheme.typography.bodyLarge)
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -437,12 +541,11 @@ private fun HistoryPanel() {
                 }, label = { Text(label) })
             }
         }
-        val oldest = entries.lastOrNull()?.time
-        Text(
-            "${entries.size} saved" + (oldest?.let { " · oldest from ${shortTime(it)}" } ?: "") +
-                ". History is kept when the app updates and is included in your phone's backup.",
-            style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
-        )
+    }
+    val oldest = entries.lastOrNull()?.time
+    SectionFooter("${entries.size} saved" + (oldest?.let { ", oldest from ${shortTime(it)}" } ?: "") + ". Kept through updates and in your phone's backup.")
+    Spacer(Modifier.height(24.dp))
+    Panel {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(enabled = entries.isNotEmpty(), onClick = { exportTo.launch("tandem-notifications-$stamp.json") }) { Text("Export") }
             TextButton(onClick = { importFrom.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) { Text("Import") }
@@ -467,11 +570,7 @@ private fun QuietHours(refresh: () -> Unit) {
     fun pick(current: Int, onPicked: (Int) -> Unit) {
         android.app.TimePickerDialog(ctx, { _, h, min -> onPicked(h * 60 + min); refresh() }, current / 60, current % 60, true).show()
     }
-    SettingSwitch(
-        "Quiet hours",
-        "iPhone notifications and texts arrive silently. Calls still ring.",
-        on,
-    ) { Prefs.setQuietHours(ctx, it); refresh() }
+    SettingSwitch("Quiet hours", null, on) { Prefs.setQuietHours(ctx, it); refresh() }
     if (on) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         val s = Prefs.quietStart(ctx)
         val e = Prefs.quietEnd(ctx)
